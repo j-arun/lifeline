@@ -668,51 +668,361 @@ export function buildConsolidatedPdDomainFallbackPrompt(params: {
   };
 }
 
+export interface ParsedMonthWindow {
+  label: string;
+  startDate: string;
+  endDate: string;
+  yearMonthKeys: string[];
+  monthNumber: number | null;
+  isForwardLooking: boolean;
+}
+
+const MONTH_NAME_MAP: Record<string, number> = {
+  january: 1,
+  jan: 1,
+  february: 2,
+  feb: 2,
+  march: 3,
+  mar: 3,
+  april: 4,
+  apr: 4,
+  may: 5,
+  june: 6,
+  jun: 6,
+  july: 7,
+  jul: 7,
+  august: 8,
+  aug: 8,
+  september: 9,
+  sept: 9,
+  sep: 9,
+  october: 10,
+  oct: 10,
+  november: 11,
+  nov: 11,
+  december: 12,
+  dec: 12,
+};
+
+const MONTH_LABELS = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+function lastDayOfMonth(year: number, month1To12: number): string {
+  const d = new Date(Date.UTC(year, month1To12, 0));
+  const mm = String(month1To12).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  return `${year}-${mm}-${dd}`;
+}
+
+export function parseTargetMonthWindow(
+  question: string,
+  explicitMonth?: string
+): ParsedMonthWindow | null {
+  const isForwardLooking =
+    /\b(when|after|next|upcoming|recover\w*|back|timeline|how soon|which month|from\b.*\bonward|until|till|later|future)\b/i.test(
+      question
+    );
+
+  const combined = [explicitMonth?.trim(), question].filter(Boolean).join(' ');
+
+  // 1. Explicit YYYY-MM or YYYY-MM..YYYY-MM
+  const isoMatches = Array.from(combined.matchAll(/\b(20\d{2})-(0[1-9]|1[0-2])\b/g));
+  if (isoMatches.length > 0) {
+    const firstY = Number(isoMatches[0][1]);
+    const firstM = Number(isoMatches[0][2]);
+    const last = isoMatches[isoMatches.length - 1];
+    const lastY = Number(last[1]);
+    const lastM = Number(last[2]);
+    const keys: string[] = [];
+    let cy = firstY;
+    let cm = firstM;
+    while (cy < lastY || (cy === lastY && cm <= lastM)) {
+      keys.push(`${cy}-${String(cm).padStart(2, '0')}`);
+      cm++;
+      if (cm > 12) {
+        cm = 1;
+        cy++;
+      }
+      if (keys.length >= 36) break;
+    }
+    return {
+      label:
+        keys.length === 1
+          ? `${MONTH_LABELS[firstM - 1]} ${firstY} (${keys[0]})`
+          : `${MONTH_LABELS[firstM - 1]} ${firstY} – ${MONTH_LABELS[lastM - 1]} ${lastY}`,
+      startDate: `${firstY}-${String(firstM).padStart(2, '0')}-01`,
+      endDate: lastDayOfMonth(lastY, lastM),
+      yearMonthKeys: keys,
+      monthNumber: keys.length === 1 ? firstM : null,
+      isForwardLooking,
+    };
+  }
+
+  // 2. Named Month + Year pairs (e.g. "August 2026", "Aug '26", "July to Oct 2026")
+  const monthNamesPattern =
+    '(january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)';
+  const monthYearRegex = new RegExp(
+    `\\b${monthNamesPattern}\\b(?:[\\s,']+(20\\d{2}|\\d{2}))?`,
+    'gi'
+  );
+  const foundMonthTokens: Array<{ month: number; year: number | null }> = [];
+  let mMatch: RegExpExecArray | null;
+  while ((mMatch = monthYearRegex.exec(combined)) !== null) {
+    const mNum = MONTH_NAME_MAP[mMatch[1].toLowerCase()];
+    let yNum: number | null = null;
+    if (mMatch[2]) {
+      yNum = mMatch[2].length === 2 ? 2000 + Number(mMatch[2]) : Number(mMatch[2]);
+    }
+    if (mNum) foundMonthTokens.push({ month: mNum, year: yNum });
+  }
+
+  const standaloneYears = Array.from(combined.matchAll(/\b(20\d{2})\b/g)).map((m) =>
+    Number(m[1])
+  );
+
+  if (foundMonthTokens.length > 0) {
+    // Backfill missing year on "July to Oct 2026" using the first explicit year
+    const fallbackYear =
+      foundMonthTokens.find((t) => t.year !== null)?.year ?? standaloneYears[0] ?? null;
+    if (fallbackYear) {
+      const normalized = foundMonthTokens.map((t) => ({
+        month: t.month,
+        year: t.year ?? fallbackYear,
+      }));
+      const sorted = [...normalized].sort(
+        (a, b) => a.year * 12 + a.month - (b.year * 12 + b.month)
+      );
+      const first = sorted[0];
+      const last = sorted[sorted.length - 1];
+      const keys: string[] = [];
+      let cy = first.year;
+      let cm = first.month;
+      while (cy < last.year || (cy === last.year && cm <= last.month)) {
+        keys.push(`${cy}-${String(cm).padStart(2, '0')}`);
+        cm++;
+        if (cm > 12) {
+          cm = 1;
+          cy++;
+        }
+        if (keys.length >= 36) break;
+      }
+      return {
+        label:
+          keys.length === 1
+            ? `${MONTH_LABELS[first.month - 1]} ${first.year} (${keys[0]})`
+            : `${MONTH_LABELS[first.month - 1]} ${first.year} – ${MONTH_LABELS[last.month - 1]} ${last.year}`,
+        startDate: `${first.year}-${String(first.month).padStart(2, '0')}-01`,
+        endDate: lastDayOfMonth(last.year, last.month),
+        yearMonthKeys: keys,
+        monthNumber: keys.length === 1 ? first.month : null,
+        isForwardLooking,
+      };
+    }
+
+    // Month-only without year (e.g. "in August")
+    const onlyMonth = foundMonthTokens[0].month;
+    return {
+      label: `${MONTH_LABELS[onlyMonth - 1]} (Any Year in Ledgers)`,
+      startDate: '',
+      endDate: '',
+      yearMonthKeys: [],
+      monthNumber: onlyMonth,
+      isForwardLooking,
+    };
+  }
+
+  // 3. Year-only (e.g. "in 2027")
+  if (standaloneYears.length > 0) {
+    const minY = Math.min(...standaloneYears);
+    const maxY = Math.max(...standaloneYears);
+    const keys: string[] = [];
+    for (let y = minY; y <= maxY && keys.length < 36; y++) {
+      for (let m = 1; m <= 12; m++) {
+        keys.push(`${y}-${String(m).padStart(2, '0')}`);
+      }
+    }
+    return {
+      label: minY === maxY ? `Year ${minY}` : `Years ${minY}–${maxY}`,
+      startDate: `${minY}-01-01`,
+      endDate: `${maxY}-12-31`,
+      yearMonthKeys: keys,
+      monthNumber: null,
+      isForwardLooking,
+    };
+  }
+
+  return null;
+}
+
 export function inferRelevantDomains(question: string): DomainId[] {
   const q = question.toLowerCase();
   const matched: DomainId[] = [];
   if (
-    /\b(job|career|resign\w*|laid|layoff|promot\w*|boss|work\w*|business|company|interview\w*|offer\w*|retire\w*|office)\b/.test(
+    /\b(job|career|resign\w*|laid|layoff|promot\w*|boss|work\w*|business|company|interview\w*|offer\w*|retire\w*|office|switch\w*|startup|freelance|client\w*|transfer\w*|employ\w*|unemploy\w*)\b/.test(
       q
     )
   ) {
     matched.push('career');
   }
   if (
-    /\b(money|salary|wealth|finance|financial|debt|loan\w*|invest\w*|stock\w*|profit\w*|loss\w*|income|bonus|cash)\b/.test(
+    /\b(money|salary|wealth|finance|financial|debt|loan\w*|invest\w*|stock\w*|trad\w*|profit\w*|loss\w*|income|bonus|cash|saving\w*|tax\w*|bank|asset\w*|hike|pay)\b/.test(
       q
     )
   ) {
     matched.push('finance');
   }
   if (
-    /\b(marri\w*|spouse|wife|husband|partner\w*|love|romance|romantic|affair\w*|divorce\w*|separat\w*|relationship\w*|wedding|dating)\b/.test(
+    /\b(marri\w*|spouse|wife|husband|partner\w*|love|romance|romantic|affair\w*|divorce\w*|separat\w*|relationship\w*|wedding|dating|engag\w*|matchmaking)\b/.test(
       q
     )
   ) {
     matched.push('relationships');
   }
-  if (/\b(family|parent\w*|mother|father|child\w*|son|daughter|baby|home|sibling\w*)\b/.test(q)) {
+  if (
+    /\b(family|parent\w*|mother|father|child\w*|son|daughter|baby|pregnan\w*|sibling\w*|brother|sister|in-law\w*)\b/.test(
+      q
+    )
+  ) {
     matched.push('family');
   }
   if (
-    /\b(house|property|land|flat|car|vehicle\w*|court|legal|case|lawsuit\w*|dispute\w*|accident\w*)\b/.test(
+    /\b(house|home|property|land|flat|apartment|car|vehicle\w*|court|legal|case|lawsuit\w*|dispute\w*|accident\w*|contract\w*|rent\w*)\b/.test(
       q
     )
   ) {
     matched.push('property_legal');
   }
   if (
-    /\b(study|stud\w*|exam\w*|degree|college|visa|abroad|foreign|travel\w*|relocat\w*|mentor\w*|spirit\w*)\b/.test(
+    /\b(study|stud\w*|exam\w*|degree|college|university|visa|abroad|foreign|travel\w*|relocat\w*|immigra\w*|mentor\w*|spirit\w*|course\w*|certif\w*)\b/.test(
       q
     )
   ) {
     matched.push('education_growth');
   }
-  if (/\b(health|sick\w*|ill|illness|hospital\w*|surgery|stress\w*|sleep|mental|disease\w*|recover\w*)\b/.test(q)) {
+  if (
+    /\b(health|sick\w*|ill|illness|hospital\w*|surgery|stress\w*|sleep|mental|disease\w*|recover\w*|doctor|pain|injur\w*|anxiet\w*|fitness)\b/.test(
+      q
+    )
+  ) {
     matched.push('health');
   }
-  return matched.length > 0 ? matched : ['career'];
+
+  if (matched.length > 0) return matched;
+
+  // General overview questions ("how is August 2026 for me?", "what happens in 2027?") route across all 7
+  if (
+    /\b(overall|month|year|summary|happen\w*|forecast|prediction|general|everything|life|anything)\b/.test(
+      q
+    )
+  ) {
+    return LIFELINE_DOMAINS.map((d) => d.id);
+  }
+  return ['career'];
+}
+
+function parseTriggerDateBounds(dateWindow: string): { start: string; end: string } | null {
+  const fullDates = dateWindow.match(/\d{4}-\d{2}-\d{2}/g);
+  if (fullDates && fullDates.length > 0) {
+    const sorted = [...fullDates].sort();
+    return { start: sorted[0], end: sorted[sorted.length - 1] };
+  }
+  const ym = dateWindow.match(/\b(20\d{2})-(0[1-9]|1[0-2])\b/);
+  if (ym) {
+    return {
+      start: `${ym[1]}-${ym[2]}-01`,
+      end: lastDayOfMonth(Number(ym[1]), Number(ym[2])),
+    };
+  }
+  return null;
+}
+
+export function triggerMatchesMonthWindow(
+  dateWindow: string,
+  monthWindow: ParsedMonthWindow
+): boolean {
+  const bounds = parseTriggerDateBounds(dateWindow);
+  if (!bounds) return false;
+  if (monthWindow.startDate && monthWindow.endDate) {
+    return bounds.end >= monthWindow.startDate && bounds.start <= monthWindow.endDate;
+  }
+  if (monthWindow.monthNumber !== null) {
+    const mm = `-${String(monthWindow.monthNumber).padStart(2, '0')}-`;
+    const ymSuffix = `-${String(monthWindow.monthNumber).padStart(2, '0')}`;
+    return dateWindow.includes(mm) || dateWindow.endsWith(ymSuffix);
+  }
+  return false;
+}
+
+export function selectTriggersForQa(params: {
+  triggers: EventTriggerEntry[];
+  question: string;
+  monthWindow: ParsedMonthWindow | null;
+  maxCount: number;
+}): {
+  selected: EventTriggerEntry[];
+  monthMatchedCount: number;
+  monthCoverageNote: string | null;
+} {
+  const { triggers, question, monthWindow, maxCount } = params;
+  const qTokens = question
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 4);
+
+  const scored = triggers.map((tr, idx) => {
+    let score = 0;
+    const monthMatch = monthWindow ? triggerMatchesMonthWindow(tr.dateWindow, monthWindow) : false;
+    if (monthMatch) score += 100;
+
+    if (monthWindow?.isForwardLooking && monthWindow.startDate) {
+      const bounds = parseTriggerDateBounds(tr.dateWindow);
+      if (bounds && bounds.end >= monthWindow.startDate) {
+        score += 40;
+      }
+    }
+
+    const haystack =
+      `${tr.eventDescription} ${tr.primaryTrigger} ${tr.scenarioId} ${tr.polarity}`.toLowerCase();
+    for (const tok of qTokens) {
+      if (haystack.includes(tok)) score += 8;
+    }
+    if (tr.polarity === 'Breakthrough') score += 5;
+    else if (tr.polarity === 'Supportive') score += 3;
+    else if (tr.polarity === 'Friction' || tr.polarity === 'Caution') score += 2;
+
+    return { tr, idx, score, monthMatch };
+  });
+
+  const monthMatchedCount = scored.filter((s) => s.monthMatch).length;
+  let monthCoverageNote: string | null = null;
+  if (monthWindow && monthMatchedCount === 0) {
+    monthCoverageNote = `No triggers inside the loaded ledger(s) directly overlap ${monthWindow.label}. Check whether that month's PD has been generated yet, or rely on surrounding PDs below.`;
+  }
+
+  let selected: EventTriggerEntry[];
+  if (scored.length <= maxCount) {
+    selected = scored.map((s) => s.tr);
+  } else {
+    const chosen = [...scored]
+      .sort((a, b) => b.score - a.score || a.idx - b.idx)
+      .slice(0, maxCount)
+      .sort((a, b) => a.idx - b.idx);
+    selected = chosen.map((s) => s.tr);
+  }
+
+  return { selected, monthMatchedCount, monthCoverageNote };
 }
 
 export function buildRuntimeQaPrompt(params: {
@@ -722,6 +1032,10 @@ export function buildRuntimeQaPrompt(params: {
   adCache: AdCacheArtifact | null;
   domainLedgers: PdDomainLedgerArtifact[];
   triggersToScan: EventTriggerEntry[];
+  monthWindow?: ParsedMonthWindow | null;
+  monthMatchedCount?: number;
+  monthCoverageNote?: string | null;
+  targetMode?: 'local' | 'public';
 }): { systemInstruction: string; userPrompt: string; outputSchemaJson: string } {
   const {
     question,
@@ -730,19 +1044,40 @@ export function buildRuntimeQaPrompt(params: {
     adCache,
     domainLedgers,
     triggersToScan,
+    monthWindow = null,
+    monthMatchedCount = 0,
+    monthCoverageNote = null,
+    targetMode = 'local',
   } = params;
 
-  const firstLedger = domainLedgers[0];
-  const domainIds = domainLedgers.map((l) => l.domainId);
-  const fileNames = domainLedgers.map((l) => l.fileName);
+  const domainIds = Array.from(new Set(domainLedgers.map((l) => l.domainId)));
+  const fileNames = domainLedgers.map((l) => `${l.mdLord}>${l.adLord}/${l.fileName}`);
+  const uniqueWindows = Array.from(
+    new Set(domainLedgers.map((l) => `${l.mdLord} MD > ${l.adLord} AD (${l.adSpan})`))
+  );
+  const allPdsCovered = domainLedgers.flatMap((l) =>
+    l.pdsProcessed.map((p) => `#${p.pdIndex} ${p.pdLord} (${p.pdSpan})`)
+  );
+  const uniquePds = Array.from(new Set(allPdsCovered));
 
   const systemInstruction = [
-    `You are the Lifeline Downstream Runtime Q&A Engine (optimized for small Private LLMs and Public LLMs alike).`,
-    `STRICT GROUNDING RULES:`,
-    `1. PER-DOMAIN LEDGER ARCHITECTURE: To keep context crisp and accurate, you are reading ONLY the target domain ledger file(s): ${fileNames.join(', ')}. Never hallucinate dates outside these triggers.`,
-    `2. MULTI-PD CONTINUITY ACROSS THE ENTIRE AD: The domain ledger spans ALL PDs inside ${firstLedger?.mdLord || 'MD'} MD > ${firstLedger?.adLord || 'AD'} AD (${firstLedger?.adSpan || ''}). If the user describes an event in one PD (e.g., "I resigned my job—when will I get a new job back?"), scan EVERY PD in this domain ledger for recovery windows.`,
-    `3. HONEST INFEASIBILITY CHECK: If the domain ledger and AD scenarios do NOT support the user's desired outcome inside this AD window, state honestly and clearly that this AD does not show a supporting window.`,
-    `4. SCENARIO-AWARE CLARITY: Distinguish matching Scenario IDs clearly when personal status is unspecified.`,
+    `You are the Lifeline Event-Ledger Decision Engine (calibrated for BOTH small local Private LLMs and Public LLMs).`,
+    `CORE OBJECTIVE: The user asks plain-English life questions (often naming only a month or timeframe) WITHOUT specifying MD, AD, or PD names. Read ONLY the routed JSON domain ledger triggers below and give a direct, grounded verdict.`,
+    `STRICT RESOLUTION RULES:`,
+    `1. NO JARGON PREREQUISITES: Never ask the user for Mahadasha, Antardasha, or Pratyantardasha. Resolve dates internally from each trigger's dateWindow, pdIndex, and pdLord.`,
+    `2. MONTH-FIRST RESOLUTION:${
+      monthWindow
+        ? ` The user asked about ${monthWindow.label}. First evaluate triggers overlapping ${monthWindow.label}${
+            monthWindow.isForwardLooking
+              ? ', then scan forward chronologically into subsequent PDs/months for recovery or follow-up windows'
+              : ''
+          }.`
+        : ' Scan all chronological PDs in the routed JSON ledger to find the strongest supporting and caution windows.'
+    }`,
+    `3. SINGLE-SOURCE GROUNDING: Cite ONLY exact dateWindow, pdLord, corridorId, and primaryTrigger values present in the JSON triggers below. Never invent dates or astrology events outside the JSON.`,
+    `4. HONEST INFEASIBILITY CHECK: If the JSON ledger does not contain supporting triggers for the user's goal in the requested month/window, set supportedInAd=false and state clearly that the ledger does not support it yet (or that the month's PD has not been generated yet).`,
+    `5. SCENARIO CLARITY: Map matching scenarioId values (e.g. S1.1 vs S1.2 or S3.1 vs S3.2) without assuming personal marital/employment status unless stated.`,
+    `6. STRICT JSON OUTPUT ONLY: Output ONE raw valid JSON object matching the schema. No markdown fences, no commentary outside JSON.`,
   ].join('\n');
 
   const matchingScenarios = (adCache?.domains || [])
@@ -752,80 +1087,88 @@ export function buildRuntimeQaPrompt(params: {
       scenarios: d.scenarios,
     }));
 
-  const userPrompt = [
+  // Compact JSON trigger rows work reliably in both smaller local context windows and public LLMs
+  const compactTriggers = triggersToScan.map((t) => ({
+    id: t.triggerId,
+    pd: `#${t.pdIndex} ${t.pdLord}`,
+    dom: t.domainId,
+    sc: t.scenarioId,
+    corridor: t.corridorId,
+    dates: t.dateWindow,
+    hit: t.primaryTrigger,
+    moon: t.lunarContext,
+    pol: t.polarity,
+    desc: t.eventDescription,
+    ...(monthWindow && triggerMatchesMonthWindow(t.dateWindow, monthWindow)
+      ? { inTargetMonth: true }
+      : {}),
+  }));
+
+  const schemaExample = {
+    verdictSummary:
+      'Direct 2-3 sentence answer naming exact timeline dates or honest non-support from the JSON ledger.',
+    supportedInAd: true,
+    matchedDomainIds: domainIds,
+    matchedScenarioIds: ['S1.1'],
+    recommendedWindows: [
+      {
+        pdLabel: 'PD #56 Mercury (2026-08-02..2027-01-13)',
+        dateWindow: '2026-08-14..2026-08-21',
+        corridorId: 'VEN-SAT-CAR-S1.1',
+        trigger: 'GATE_G1 + PAR Moon<->Jupiter',
+        meaning: 'Concrete explanation grounded in the cited JSON trigger.',
+      },
+    ],
+    caveatsAndScenarios:
+      'Key friction/caution dates or scenario distinctions inside this JSON ledger.',
+  };
+
+  const userPromptParts = [
     `### USER QUESTION`,
     `"${question}"`,
     ``,
-    `### ACTIVE PROFILE & DOMAIN LEDGER FILES READ`,
-    `Profile: ${profileCode} | Source Cache Profile: ${modelProfileLabel}`,
-    `Ledger Files Read: ${fileNames.join(', ')}`,
-    `Active AD Window: ${firstLedger?.mdLord || ''} MD > ${firstLedger?.adLord || ''} AD (${firstLedger?.adSpan || ''})`,
-    `PDs Covered in Ledger: ${(firstLedger?.pdsProcessed || [])
-      .map((p) => `#${p.pdIndex} ${p.pdLord} (${p.pdSpan})`)
-      .join(' | ')}`,
+    `### AUTO-ROUTED CONTEXT (PROFILE: ${profileCode} | CACHE: ${modelProfileLabel} | ENGINE MODE: ${targetMode.toUpperCase()})`,
+    `Routed Ledger File(s): ${fileNames.join(', ')}`,
+    `Resolved Dasha Window(s): ${uniqueWindows.join(' ; ')}`,
+    `Requested Month / Timeframe: ${monthWindow ? `${monthWindow.label} (${monthMatchedCount} direct trigger match(es))` : 'Open across all loaded ledgers'}`,
+    `PDs Available in Loaded JSON: ${uniquePds.join(' | ')}`,
+  ];
+
+  if (monthCoverageNote) {
+    userPromptParts.push(`COVERAGE WARNING: ${monthCoverageNote}`);
+  }
+
+  if (adCache) {
+    userPromptParts.push(
+      ``,
+      `### AD CHAMBER & DOMAIN SCENARIO CONTEXT`,
+      JSON.stringify(
+        {
+          adChamber: adCache.adChamber,
+          macroTransitHighlights: adCache.macroTransitHighlights,
+          matchingDomainScenarios: matchingScenarios,
+        },
+        null,
+        2
+      )
+    );
+  }
+
+  userPromptParts.push(
     ``,
-    `### AD CHAMBER & DOMAIN SCENARIO PROMISES`,
-    JSON.stringify(
-      {
-        adChamber: adCache?.adChamber || null,
-        macroTransitHighlights: adCache?.macroTransitHighlights || [],
-        matchingDomainScenarios: matchingScenarios,
-      },
-      null,
-      2
-    ),
+    `### JSON EVENT-TRIGGER LEDGER (${compactTriggers.length} TRIGGERS READ)`,
+    JSON.stringify(compactTriggers),
     ``,
-    `### PER-DOMAIN EVENT-TRIGGER LEDGER (${triggersToScan.length} TRIGGERS IN ${fileNames.join(' + ')})`,
-    JSON.stringify(triggersToScan, null, 2),
-    ``,
-    `### REQUIRED JSON RESPONSE SCHEMA`,
-    JSON.stringify(
-      {
-        verdictSummary:
-          'Direct 2-3 sentence answer stating clear timeline windows or honest non-support.',
-        supportedInAd: true,
-        matchedDomainIds: domainIds,
-        matchedScenarioIds: ['S1.1'],
-        recommendedWindows: [
-          {
-            pdLabel: 'PD #4 Venus (2027-03-21..2027-09-30)',
-            dateWindow: '2027-04-12..2027-04-19',
-            corridorId: 'VEN-SAT-CAR-S1.1',
-            trigger: 'GATE_G1 + PAR Moon<->Jupiter',
-            meaning: 'Why this window supports or cautions the user question.',
-          },
-        ],
-        caveatsAndScenarios:
-          'How different personal scenarios or friction windows in this AD affect the outcome.',
-      },
-      null,
-      2
-    ),
-  ].join('\n');
+    `### REQUIRED JSON OUTPUT FORMAT (RETURN ONLY THIS JSON OBJECT)`,
+    JSON.stringify(schemaExample, null, 2)
+  );
+
+  const outputSchemaJson = JSON.stringify(schemaExample, null, 2);
 
   return {
     systemInstruction,
-    userPrompt,
-    outputSchemaJson: JSON.stringify(
-      {
-        verdictSummary: 'string',
-        supportedInAd: 'boolean',
-        matchedDomainIds: domainIds,
-        matchedScenarioIds: ['S1.1'],
-        recommendedWindows: [
-          {
-            pdLabel: 'string',
-            dateWindow: 'YYYY-MM-DD..YYYY-MM-DD',
-            corridorId: 'string',
-            trigger: 'string',
-            meaning: 'string',
-          },
-        ],
-        caveatsAndScenarios: 'string',
-      },
-      null,
-      2
-    ),
+    userPrompt: userPromptParts.join('\n'),
+    outputSchemaJson,
   };
 }
 

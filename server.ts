@@ -29,6 +29,9 @@ import {
   buildPdLedgerPrompt,
   buildRuntimeQaPrompt,
   inferRelevantDomains,
+  parseTargetMonthWindow,
+  selectTriggersForQa,
+  triggerMatchesMonthWindow,
 } from './server/prompts.ts';
 import {
   ensureDataDirectories,
@@ -1763,19 +1766,23 @@ async function startServer() {
     }
   });
 
-  // Downstream Runtime Q&A reading ONLY the relevant Per-Domain Event Ledger file(s)
+  // Downstream Runtime Q&A: auto-routes question + month across saved Per-Domain Event Ledger JSON files
   app.post('/api/profiles/:personId/qa', async (req, res) => {
     try {
       const bundle = loadProfileBundle(req.params.personId);
       const body = req.body || {};
       const modelProfile = validateModelProfile(body.modelProfile);
-      const mdLord = String(body.mdLord || 'Venus');
-      const adLord = String(body.adLord || 'Saturn');
       const question = String(body.question || '').trim();
       if (!question) {
         res.status(400).json({ error: 'Enter a question to query the Domain Ledger.' });
         return;
       }
+
+      const explicitMonth =
+        typeof body.targetMonth === 'string' && body.targetMonth.trim()
+          ? body.targetMonth.trim()
+          : undefined;
+      const monthWindow = parseTargetMonthWindow(question, explicitMonth);
 
       const domainFilter = String(body.domainFilter || 'auto');
       const targetDomains: DomainId[] =
@@ -1783,26 +1790,136 @@ async function startServer() {
           ? [domainFilter as DomainId]
           : inferRelevantDomains(question);
 
-      const loadedLedgers: PdDomainLedgerArtifact[] = [];
-      for (const domId of targetDomains) {
-        const dl = readPdDomainLedger(
+      const requestedMd = String(body.mdLord || 'auto').trim();
+      const requestedAd = String(body.adLord || 'auto').trim();
+      const hasPinnedAd = Boolean(
+        requestedMd &&
+          requestedMd.toLowerCase() !== 'auto' &&
+          requestedAd &&
+          requestedAd.toLowerCase() !== 'auto'
+      );
+
+      const findAdSpanInTree = (
+        mdLord: string,
+        adLord: string
+      ): { startDate: string; endDate: string } | null => {
+        const md = bundle.dashaMasterTree.mahadashas.find(
+          (m) => m.mdLord.toLowerCase() === mdLord.toLowerCase()
+        );
+        const ad = md?.ads.find((a) => a.adLord.toLowerCase() === adLord.toLowerCase());
+        return ad ? { startDate: ad.startDate, endDate: ad.endDate } : null;
+      };
+
+      const profileLabelText = modelProfile === 'anthropic' ? 'Anthropic Claude' : 'Gemini';
+      const allProfileLedgers = listProfileCaches(bundle.profile.personId)[modelProfile]
+        .domainLedgers;
+      const domainLedgersForDomains = allProfileLedgers
+        .filter((l) => targetDomains.includes(l.domainId))
+        .sort((a, b) => {
+          const spanA = findAdSpanInTree(a.mdLord, a.adLord)?.startDate || a.adSpan;
+          const spanB = findAdSpanInTree(b.mdLord, b.adLord)?.startDate || b.adSpan;
+          return spanA.localeCompare(spanB) || a.domainId.localeCompare(b.domainId);
+        });
+
+      let loadedLedgers: PdDomainLedgerArtifact[] = [];
+
+      if (hasPinnedAd) {
+        loadedLedgers = domainLedgersForDomains.filter(
+          (l) =>
+            l.mdLord.toLowerCase() === requestedMd.toLowerCase() &&
+            l.adLord.toLowerCase() === requestedAd.toLowerCase()
+        );
+        if (loadedLedgers.length === 0) {
+          res.status(404).json({
+            error: `No ${profileLabelText} Domain Ledger file (${targetDomains
+              .map((d) => `${d}.json`)
+              .join(', ')}) found for ${requestedMd} > ${requestedAd}. Generate that Domain Ledger in Pipeline first.`,
+          });
+          return;
+        }
+      } else {
+        if (domainLedgersForDomains.length === 0) {
+          let overlappingHint = '';
+          if (monthWindow?.startDate && monthWindow?.endDate) {
+            const matches: string[] = [];
+            for (const md of bundle.dashaMasterTree.mahadashas) {
+              for (const ad of md.ads) {
+                if (ad.endDate >= monthWindow.startDate && ad.startDate <= monthWindow.endDate) {
+                  matches.push(`${md.mdLord} > ${ad.adLord} (${ad.startDate}..${ad.endDate})`);
+                }
+              }
+            }
+            if (matches.length > 0) {
+              overlappingHint = ` Overlapping Dasha window(s) for ${monthWindow.label}: ${matches.join(', ')}.`;
+            }
+          }
+          res.status(404).json({
+            error: `No ${profileLabelText} Domain Ledger file (${targetDomains
+              .map((d) => `${d}.json`)
+              .join(', ')}) has been generated yet.${overlappingHint} Generate that Domain Ledger in Pipeline first.`,
+          });
+          return;
+        }
+
+        if (monthWindow && monthWindow.startDate && monthWindow.endDate) {
+          loadedLedgers = domainLedgersForDomains.filter((l) => {
+            const adSpan = findAdSpanInTree(l.mdLord, l.adLord);
+            const spanOverlaps = adSpan
+              ? monthWindow.isForwardLooking
+                ? adSpan.endDate >= monthWindow.startDate
+                : adSpan.endDate >= monthWindow.startDate && adSpan.startDate <= monthWindow.endDate
+              : false;
+            const triggerOverlaps = l.triggers.some((t) =>
+              triggerMatchesMonthWindow(t.dateWindow, monthWindow)
+            );
+            return spanOverlaps || triggerOverlaps;
+          });
+
+          if (loadedLedgers.length === 0) {
+            const treeWindows: string[] = [];
+            for (const md of bundle.dashaMasterTree.mahadashas) {
+              for (const ad of md.ads) {
+                if (ad.endDate >= monthWindow.startDate && ad.startDate <= monthWindow.endDate) {
+                  treeWindows.push(`${md.mdLord} > ${ad.adLord} (${ad.startDate}..${ad.endDate})`);
+                }
+              }
+            }
+            res.status(404).json({
+              error: `No generated ${profileLabelText} ledger (${targetDomains
+                .map((d) => `${d}.json`)
+                .join(', ')}) covers ${monthWindow.label}${
+                treeWindows.length > 0
+                  ? ` — that month falls inside ${treeWindows.join(', ')}`
+                  : ''
+              }. Generate that window's PD ledgers in Pipeline first.`,
+            });
+            return;
+          }
+        } else if (monthWindow && monthWindow.monthNumber !== null) {
+          const withMonthMatch = domainLedgersForDomains.filter((l) =>
+            l.triggers.some((t) => triggerMatchesMonthWindow(t.dateWindow, monthWindow))
+          );
+          loadedLedgers =
+            withMonthMatch.length > 0 ? withMonthMatch : domainLedgersForDomains;
+        } else {
+          loadedLedgers = domainLedgersForDomains;
+        }
+      }
+
+      let adCache: AdCacheArtifact | null = null;
+      for (const ledger of loadedLedgers) {
+        const candidate = readAdCache(
           bundle.profile.personId,
           modelProfile,
-          mdLord,
-          adLord,
-          domId
+          ledger.mdLord,
+          ledger.adLord
         );
-        if (dl) loadedLedgers.push(dl);
+        if (candidate) {
+          adCache = candidate;
+          break;
+        }
       }
 
-      if (loadedLedgers.length === 0) {
-        res.status(404).json({
-          error: `No ${modelProfile === 'anthropic' ? 'Anthropic Claude' : 'Gemini'} Domain Ledger file (${targetDomains.map((d) => `${d}.json`).join(', ')}) found for ${mdLord} > ${adLord}. Generate that Domain Ledger in Pipeline first.`,
-        });
-        return;
-      }
-
-      const adCache = readAdCache(bundle.profile.personId, modelProfile, mdLord, adLord);
       const settings = readSettings();
       const providerOverride =
         body.providerOverride === 'anthropic' ||
@@ -1810,20 +1927,110 @@ async function startServer() {
         body.providerOverride === 'gemini'
           ? body.providerOverride
           : settings.qaProvider;
+      const targetMode: 'local' | 'public' = providerOverride === 'private' ? 'local' : 'public';
 
-      let triggersToScan = loadedLedgers.flatMap((l) => l.triggers);
-      const totalInFiles = triggersToScan.length;
-      if (triggersToScan.length > 160) {
-        triggersToScan = triggersToScan.slice(0, 160);
+      const allTriggers = loadedLedgers.flatMap((l) => l.triggers);
+      const totalInFiles = allTriggers.length;
+      const maxCount = targetMode === 'local' ? 70 : 160;
+      const { selected: triggersToScan, monthMatchedCount, monthCoverageNote } =
+        selectTriggersForQa({
+          triggers: allTriggers,
+          question,
+          monthWindow,
+          maxCount,
+        });
+
+      const resolvedAdWindows = Array.from(
+        new Set(loadedLedgers.map((l) => `${l.mdLord} > ${l.adLord} (${l.adSpan})`))
+      );
+      const routingSummary = {
+        autoRoutedDasha: !hasPinnedAd,
+        autoRoutedDomain: domainFilter === 'auto',
+        targetMonthLabel: monthWindow ? monthWindow.label : 'All Generated Windows',
+        yearMonthKeys: monthWindow ? monthWindow.yearMonthKeys : [],
+        isForwardLooking: monthWindow ? monthWindow.isForwardLooking : false,
+        monthMatchedCount,
+        monthCoverageNote,
+        resolvedAdWindows,
+        targetMode,
+      };
+
+      const modelLabel = `${profileLabelText} (${loadedLedgers[0].modelUsed})`;
+
+      if (body.previewOnly === true) {
+        const localSelection = selectTriggersForQa({
+          triggers: allTriggers,
+          question,
+          monthWindow,
+          maxCount: 70,
+        });
+        const publicSelection = selectTriggersForQa({
+          triggers: allTriggers,
+          question,
+          monthWindow,
+          maxCount: 160,
+        });
+
+        const localPrompt = buildRuntimeQaPrompt({
+          question,
+          profileCode: bundle.profile.personId,
+          modelProfileLabel: modelLabel,
+          adCache,
+          domainLedgers: loadedLedgers,
+          triggersToScan: localSelection.selected,
+          monthWindow,
+          monthMatchedCount: localSelection.monthMatchedCount,
+          monthCoverageNote: localSelection.monthCoverageNote,
+          targetMode: 'local',
+        });
+
+        const publicPrompt = buildRuntimeQaPrompt({
+          question,
+          profileCode: bundle.profile.personId,
+          modelProfileLabel: modelLabel,
+          adCache,
+          domainLedgers: loadedLedgers,
+          triggersToScan: publicSelection.selected,
+          monthWindow,
+          monthMatchedCount: publicSelection.monthMatchedCount,
+          monthCoverageNote: publicSelection.monthCoverageNote,
+          targetMode: 'public',
+        });
+
+        res.json({
+          previewOnly: true,
+          sourceProfile: modelProfile,
+          matchedDomains: Array.from(new Set(loadedLedgers.map((l) => l.domainId))),
+          ledgerFilesRead: loadedLedgers.map((l) => `${l.mdLord}>${l.adLord}/${l.fileName}`),
+          ledgerBytesRead: loadedLedgers.reduce((acc, l) => acc + l.bytes, 0),
+          triggersScannedCount: triggersToScan.length,
+          totalLedgerTriggers: totalInFiles,
+          routingSummary,
+          prompts: {
+            local: {
+              ...localPrompt,
+              triggersIncluded: localSelection.selected.length,
+            },
+            public: {
+              ...publicPrompt,
+              triggersIncluded: publicSelection.selected.length,
+            },
+          },
+        });
+        return;
       }
 
       const built = buildRuntimeQaPrompt({
         question,
         profileCode: bundle.profile.personId,
-        modelProfileLabel: `${modelProfile === 'anthropic' ? 'Anthropic Claude' : 'Gemini'} (${loadedLedgers[0].modelUsed})`,
+        modelProfileLabel: modelLabel,
         adCache,
         domainLedgers: loadedLedgers,
         triggersToScan,
+        monthWindow,
+        monthMatchedCount,
+        monthCoverageNote,
+        targetMode,
       });
 
       const qaResult = await runQaLlm({
@@ -1852,11 +2059,12 @@ async function startServer() {
         modelUsed: qaResult.modelUsed,
         providerUsed: providerOverride,
         sourceProfile: modelProfile,
-        matchedDomains: loadedLedgers.map((l) => l.domainId),
-        ledgerFilesRead: loadedLedgers.map((l) => l.fileName),
+        matchedDomains: Array.from(new Set(loadedLedgers.map((l) => l.domainId))),
+        ledgerFilesRead: loadedLedgers.map((l) => `${l.mdLord}>${l.adLord}/${l.fileName}`),
         ledgerBytesRead: loadedLedgers.reduce((acc, l) => acc + l.bytes, 0),
         triggersScannedCount: triggersToScan.length,
         totalLedgerTriggers: totalInFiles,
+        routingSummary,
       });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Q&A query failed.' });

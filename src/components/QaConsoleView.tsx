@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Send, Sparkles } from 'lucide-react';
+import { Calendar, Check, Copy, Eye, Send, Sparkles } from 'lucide-react';
 import {
   getModelProfileLabel,
   LIFELINE_DOMAINS,
@@ -15,6 +15,18 @@ interface QaConsoleViewProps {
   activeProfile: ModelProfileId;
   initialWindow: { mdLord: string; adLord: string; domainId?: DomainId };
   onOpenSettings?: () => void;
+}
+
+interface RoutingSummary {
+  autoRoutedDasha: boolean;
+  autoRoutedDomain: boolean;
+  targetMonthLabel: string;
+  yearMonthKeys: string[];
+  isForwardLooking: boolean;
+  monthMatchedCount: number;
+  monthCoverageNote: string | null;
+  resolvedAdWindows: string[];
+  targetMode: 'local' | 'public';
 }
 
 interface QaResponsePayload {
@@ -40,12 +52,36 @@ interface QaResponsePayload {
   ledgerBytesRead: number;
   triggersScannedCount: number;
   totalLedgerTriggers: number;
+  routingSummary?: RoutingSummary;
+}
+
+interface QaPromptBundle {
+  systemInstruction: string;
+  userPrompt: string;
+  outputSchemaJson: string;
+  triggersIncluded: number;
+}
+
+interface QaPromptPreviewPayload {
+  previewOnly: true;
+  sourceProfile: ModelProfileId;
+  matchedDomains: string[];
+  ledgerFilesRead: string[];
+  ledgerBytesRead: number;
+  triggersScannedCount: number;
+  totalLedgerTriggers: number;
+  routingSummary: RoutingSummary;
+  prompts: {
+    local: QaPromptBundle;
+    public: QaPromptBundle;
+  };
 }
 
 const PRESET_QUESTIONS = [
-  'I resigned from my job during this PD/AD. What is the timeline when I will get a new job back, or does this AD not support it?',
-  'Will romance, marriage, or a committed relationship happen during this AD, and which dates stand out?',
-  'What property acquisition, relocation, or legal risk windows appear across all PDs in this AD?',
+  'I resigned from my job in June 2026. When will I get a new job back?',
+  'How is August 2026 looking for career growth, role changes, or work pressure?',
+  'Will marriage, romance, or a committed relationship happen in 2027?',
+  'What property, relocation, or legal risk windows show up in 2026 or 2027?',
 ];
 
 export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
@@ -55,25 +91,48 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
   initialWindow,
   onOpenSettings,
 }) => {
-  const [mdLord, setMdLord] = useState(initialWindow.mdLord);
-  const [adLord, setAdLord] = useState(initialWindow.adLord);
-  const [providerOverride, setProviderOverride] = useState<'private' | 'gemini'>(
-    settings.qaProvider === 'gemini' ? 'gemini' : 'private'
-  );
+  const [targetMonth, setTargetMonth] = useState('');
   const [domainFilter, setDomainFilter] = useState<'auto' | DomainId>(
     initialWindow.domainId || 'auto'
   );
+  const [providerOverride, setProviderOverride] = useState<'private' | 'gemini'>(
+    settings.qaProvider === 'gemini' ? 'gemini' : 'private'
+  );
   const [question, setQuestion] = useState(PRESET_QUESTIONS[0]);
 
+  // Optional advanced MD/AD pin — hidden under <details> and off by default
+  const [pinDashaManually, setPinDashaManually] = useState(false);
+  const [mdLord, setMdLord] = useState(initialWindow.mdLord);
+  const [adLord, setAdLord] = useState(initialWindow.adLord);
+
   const [loading, setLoading] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<QaResponsePayload | null>(null);
+  const [promptPreview, setPromptPreview] = useState<QaPromptPreviewPayload | null>(null);
+  const [previewTab, setPreviewTab] = useState<'local' | 'public'>(
+    settings.qaProvider === 'gemini' ? 'public' : 'local'
+  );
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
 
   const selectedMdObj =
     bundle.dashaMasterTree.mahadashas.find((m) => m.mdLord === mdLord) ||
     bundle.dashaMasterTree.mahadashas[0];
 
   const profileLabel = getModelProfileLabel(activeProfile);
+
+  function buildRequestPayload(previewOnly = false) {
+    return {
+      modelProfile: activeProfile,
+      mdLord: pinDashaManually ? mdLord : 'auto',
+      adLord: pinDashaManually ? adLord : 'auto',
+      targetMonth: targetMonth.trim() || undefined,
+      providerOverride,
+      domainFilter,
+      question,
+      previewOnly,
+    };
+  }
 
   async function handleAsk(e: React.FormEvent) {
     e.preventDefault();
@@ -85,14 +144,7 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            modelProfile: activeProfile,
-            mdLord,
-            adLord,
-            providerOverride,
-            domainFilter,
-            question,
-          }),
+          body: JSON.stringify(buildRequestPayload(false)),
         }
       );
       const data = await res.json();
@@ -105,6 +157,56 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
     }
   }
 
+  async function handlePreviewPrompts() {
+    if (!question.trim()) {
+      setError('Enter a question first so the auto-router can resolve the target month and domain.');
+      return;
+    }
+    setPreviewLoading(true);
+    setError(null);
+    try {
+      const res = await fetch(
+        `/api/profiles/${encodeURIComponent(bundle.profile.personId)}/qa`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(buildRequestPayload(true)),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not construct Q&A prompt.');
+      setPromptPreview(data as QaPromptPreviewPayload);
+      setPreviewTab(providerOverride === 'private' ? 'local' : 'public');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Prompt preview error.');
+    } finally {
+      setPreviewLoading(false);
+    }
+  }
+
+  async function handleCopyCombinedPrompt(bundleToCopy: QaPromptBundle) {
+    const text = [
+      '=== SYSTEM INSTRUCTION ===',
+      bundleToCopy.systemInstruction,
+      '',
+      '=== USER PROMPT & ROUTED LEDGER JSON ===',
+      bundleToCopy.userPrompt,
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedPrompt(true);
+      setTimeout(() => setCopiedPrompt(false), 1800);
+    } catch {
+      // ignore clipboard restrictions
+    }
+  }
+
+  const activePreviewBundle = promptPreview
+    ? previewTab === 'local'
+      ? promptPreview.prompts.local
+      : promptPreview.prompts.public
+    : null;
+
   return (
     <div className="mx-auto max-w-[1180px] px-6 py-8 space-y-8">
       <div className="border-b border-[#E5DFD3] pb-6 space-y-2">
@@ -112,14 +214,13 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
           {bundle.profile.personId} · Logged-In Cache Profile: {profileLabel}
         </p>
         <h1 className="font-serif text-3xl font-semibold text-[#1C1917]">
-          Downstream Q&amp;A (Per-Domain Ledger Routing)
+          Downstream Q&amp;A (Month-First Auto-Routing)
         </h1>
         <p className="text-sm text-[#57534E] max-w-3xl leading-relaxed">
-          Routes each question strictly to its standalone domain ledger file (e.g.,{' '}
-          <span className="font-mono text-[#1C1917]">career.json</span> or{' '}
-          <span className="font-mono text-[#1C1917]">relationships.json</span>) inside your{' '}
-          <strong className="text-[#1C1917]">{profileLabel}</strong> cache so Private and Public
-          LLMs reason accurately without reading a bloated 7-domain dump.
+          Ask in plain language with just a month or year (no MD, AD, or PD selection needed). The
+          router inspects your question, maps the target domain(s), resolves overlapping saved{' '}
+          <strong className="text-[#1C1917]">{profileLabel}</strong> JSON ledger files
+          automatically, and builds focused prompts for both Local (Private) and Public LLMs.
         </p>
       </div>
 
@@ -127,45 +228,32 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
         onSubmit={handleAsk}
         className="border border-[#E5DFD3] bg-[#F3EFE6]/55 rounded-lg p-6 space-y-5"
       >
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="space-y-1.5">
-            <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-              Mahadasha (MD)
+            <label className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+              <span className="inline-flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-[#9A3412]" />
+                Target Month (Optional)
+              </span>
+              {targetMonth && (
+                <button
+                  type="button"
+                  onClick={() => setTargetMonth('')}
+                  className="text-[10px] font-medium normal-case text-[#9A3412] hover:underline"
+                >
+                  Clear (Auto-Detect)
+                </button>
+              )}
             </label>
-            <select
-              value={mdLord}
-              onChange={(e) => {
-                const nextMd = bundle.dashaMasterTree.mahadashas.find(
-                  (m) => m.mdLord === e.target.value
-                );
-                setMdLord(e.target.value);
-                if (nextMd?.ads[0]) setAdLord(nextMd.ads[0].adLord);
-              }}
-              className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-2 text-xs font-medium"
-            >
-              {bundle.dashaMasterTree.mahadashas.map((m) => (
-                <option key={m.index} value={m.mdLord}>
-                  MD #{m.index}: {m.mdLord}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-              Antardasha (AD)
-            </label>
-            <select
-              value={adLord}
-              onChange={(e) => setAdLord(e.target.value)}
-              className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-2 text-xs font-medium"
-            >
-              {(selectedMdObj?.ads || []).map((a) => (
-                <option key={a.code} value={a.adLord}>
-                  {a.adLord} ({a.startDate}..{a.endDate})
-                </option>
-              ))}
-            </select>
+            <input
+              type="month"
+              value={targetMonth}
+              onChange={(e) => setTargetMonth(e.target.value)}
+              className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-2 text-xs font-medium text-[#1C1917]"
+            />
+            <p className="text-[11px] text-[#57534E]">
+              Leave blank to auto-detect the month or year written inside your question.
+            </p>
           </div>
 
           <div className="space-y-1.5">
@@ -175,7 +263,7 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
             <select
               value={domainFilter}
               onChange={(e) => setDomainFilter(e.target.value as 'auto' | DomainId)}
-              className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-2 text-xs font-medium"
+              className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-2 text-xs font-medium text-[#1C1917]"
             >
               <option value="auto">Auto-Route From Question</option>
               {LIFELINE_DOMAINS.map((d) => (
@@ -184,6 +272,9 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
                 </option>
               ))}
             </select>
+            <p className="text-[11px] text-[#57534E]">
+              Automatically picks domain JSON(s) or scans all 7 for general month summaries.
+            </p>
           </div>
 
           <div className="space-y-1.5">
@@ -200,7 +291,7 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
                     : 'text-[#57534E] hover:text-[#1C1917]'
                 }`}
               >
-                Private LLM
+                Private LLM (Local)
               </button>
               <button
                 type="button"
@@ -211,19 +302,87 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
                     : 'text-[#57534E] hover:text-[#1C1917]'
                 }`}
               >
-                Gemini
+                Gemini (Public)
               </button>
             </div>
+            <p className="text-[11px] text-[#57534E]">
+              Local mode caps to the top 70 month-relevant triggers; Public caps at 160.
+            </p>
           </div>
         </div>
+
+        <details className="rounded border border-[#E5DFD3] bg-[#FBF9F5]/75 px-3.5 py-2.5 text-xs">
+          <summary className="cursor-pointer font-medium text-[#57534E] select-none">
+            Optional Override: Pin Specific MD / AD Window (Currently:{' '}
+            <span className="font-mono text-[#1C1917]">
+              {pinDashaManually ? `${mdLord} > ${adLord}` : 'Auto-Route From Month & Saved Ledgers'}
+            </span>
+            )
+          </summary>
+          <div className="mt-3 pt-3 border-t border-[#E5DFD3] grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+            <label className="flex items-center gap-2 text-xs text-[#1C1917] sm:col-span-3">
+              <input
+                type="checkbox"
+                checked={pinDashaManually}
+                onChange={(e) => setPinDashaManually(e.target.checked)}
+                className="rounded border-[#D6CEBE] accent-[#9A3412]"
+              />
+              <span>Override automatic month-based Dasha routing and pin one MD / AD manually</span>
+            </label>
+
+            {pinDashaManually && (
+              <>
+                <div className="space-y-1">
+                  <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
+                    Mahadasha (MD)
+                  </span>
+                  <select
+                    value={mdLord}
+                    onChange={(e) => {
+                      const nextMd = bundle.dashaMasterTree.mahadashas.find(
+                        (m) => m.mdLord === e.target.value
+                      );
+                      setMdLord(e.target.value);
+                      if (nextMd?.ads[0]) setAdLord(nextMd.ads[0].adLord);
+                    }}
+                    className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1.5 text-xs"
+                  >
+                    {bundle.dashaMasterTree.mahadashas.map((m) => (
+                      <option key={m.index} value={m.mdLord}>
+                        MD #{m.index}: {m.mdLord}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-1 sm:col-span-2">
+                  <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
+                    Antardasha (AD)
+                  </span>
+                  <select
+                    value={adLord}
+                    onChange={(e) => setAdLord(e.target.value)}
+                    className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1.5 text-xs"
+                  >
+                    {(selectedMdObj?.ads || []).map((a) => (
+                      <option key={a.code} value={a.adLord}>
+                        {a.adLord} ({a.startDate}..{a.endDate})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            )}
+          </div>
+        </details>
 
         {providerOverride === 'private' &&
           (!settings.privateLlmBaseUrl || !settings.privateLlmModel) && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3.5 py-2.5 text-xs text-[#57534E]">
               <span>
                 <strong className="text-[#1C1917]">Private LLM (Default):</strong> Configure your
-                Private LLM Base URL and Model in Settings, or switch to{' '}
-                <strong className="text-[#1C1917]">Gemini</strong> on demand.
+                Private LLM Base URL and Model in Settings, switch to{' '}
+                <strong className="text-[#1C1917]">Gemini</strong>, or preview &amp; copy the
+                auto-routed prompt below.
               </span>
               <div className="flex items-center gap-3 shrink-0">
                 {onOpenSettings && (
@@ -249,7 +408,7 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label className="text-xs font-semibold uppercase tracking-wider text-[#57534E]">
-              Ask Downstream Q&amp;A
+              Ask Downstream Q&amp;A (Month / Plain-Language Question)
             </label>
             <div className="flex flex-wrap gap-3">
               {PRESET_QUESTIONS.map((pq, i) => (
@@ -269,32 +428,174 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
             required
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
-            placeholder="Ask a direct life question..."
+            placeholder="e.g., How is August 2026 for my career? or I resigned in June 2026, when will I get a job back?"
             className="w-full rounded-md border border-[#D6CEBE] bg-[#FBF9F5] p-3 text-sm text-[#1C1917] focus:border-[#9A3412] focus:outline-none"
           />
         </div>
 
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <span className="text-xs text-[#57534E]">
-            Source cache: <strong className="text-[#1C1917]">{profileLabel}</strong> · Window:{' '}
+            Cache: <strong className="text-[#1C1917]">{profileLabel}</strong> · Routing:{' '}
             <span className="font-mono text-[#1C1917]">
-              {mdLord} &gt; {adLord}
+              {pinDashaManually ? `Pinned ${mdLord} > ${adLord}` : 'Auto-Route'}
             </span>
+            {targetMonth ? (
+              <>
+                {' '}
+                · Month: <span className="font-mono text-[#9A3412]">{targetMonth}</span>
+              </>
+            ) : null}
           </span>
-          <button
-            type="submit"
-            disabled={loading}
-            className="inline-flex items-center gap-2 rounded-md bg-[#9A3412] px-5 py-2.5 text-sm font-medium text-[#FBF9F5] hover:bg-[#7C2D12] disabled:opacity-60 transition-colors"
-          >
-            <Send className="w-4 h-4" />
-            {loading ? 'Reading Domain Ledger...' : 'Resolve Timeline'}
-          </button>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              disabled={previewLoading}
+              onClick={handlePreviewPrompts}
+              className="inline-flex items-center gap-2 rounded-md border border-[#D6CEBE] bg-[#FBF9F5] px-4 py-2.5 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8] disabled:opacity-60 transition-colors"
+            >
+              <Eye className="w-3.5 h-3.5 text-[#9A3412]" />
+              {previewLoading ? 'Routing Ledgers...' : 'Preview Q&A Prompt (Local & Public)'}
+            </button>
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="inline-flex items-center gap-2 rounded-md bg-[#9A3412] px-5 py-2.5 text-sm font-medium text-[#FBF9F5] hover:bg-[#7C2D12] disabled:opacity-60 transition-colors"
+            >
+              <Send className="w-4 h-4" />
+              {loading ? 'Auto-Routing & Resolving...' : 'Resolve Timeline'}
+            </button>
+          </div>
         </div>
       </form>
 
       {error && (
         <div className="rounded-md border border-[#9A3412]/30 bg-[#9A3412]/5 px-4 py-3 text-xs text-[#9A3412]">
           {error}
+        </div>
+      )}
+
+      {promptPreview && activePreviewBundle && (
+        <div className="border border-[#D6CEBE] rounded-lg bg-[#FBF9F5] p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E5DFD3] pb-4">
+            <div className="space-y-1">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#9A3412]">
+                Constructed Q&amp;A Prompt &amp; Auto-Router Inspection
+              </p>
+              <h2 className="font-serif text-xl font-semibold text-[#1C1917]">
+                {promptPreview.routingSummary.targetMonthLabel} ·{' '}
+                {promptPreview.matchedDomains.join(', ')}
+              </h2>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="grid grid-cols-2 gap-1 p-1 bg-[#EBE5D8] rounded">
+                <button
+                  type="button"
+                  onClick={() => setPreviewTab('local')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded transition-colors ${
+                    previewTab === 'local'
+                      ? 'bg-[#FBF9F5] text-[#1C1917] shadow-xs'
+                      : 'text-[#57534E] hover:text-[#1C1917]'
+                  }`}
+                >
+                  Local Prompt ({promptPreview.prompts.local.triggersIncluded} triggers)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewTab('public')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded transition-colors ${
+                    previewTab === 'public'
+                      ? 'bg-[#FBF9F5] text-[#1C1917] shadow-xs'
+                      : 'text-[#57534E] hover:text-[#1C1917]'
+                  }`}
+                >
+                  Public Prompt ({promptPreview.prompts.public.triggersIncluded} triggers)
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => handleCopyCombinedPrompt(activePreviewBundle)}
+                className="inline-flex items-center gap-1.5 rounded border border-[#D6CEBE] bg-[#F3EFE6] px-3 py-1.5 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8]"
+              >
+                {copiedPrompt ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-[#14532D]" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    Copy Full Prompt
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs bg-[#F3EFE6]/70 border border-[#E5DFD3] rounded-md p-3.5">
+            <div>
+              <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
+                Month Resolved
+              </span>
+              <span className="font-mono text-[#1C1917]">
+                {promptPreview.routingSummary.targetMonthLabel}
+              </span>
+            </div>
+            <div>
+              <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
+                Auto-Resolved Window(s)
+              </span>
+              <span className="font-mono text-[#1C1917]">
+                {promptPreview.routingSummary.resolvedAdWindows.join(' ; ')}
+              </span>
+            </div>
+            <div>
+              <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
+                Routed Ledger JSON(s)
+              </span>
+              <span className="font-mono text-[#1C1917]">
+                {promptPreview.ledgerFilesRead.join(', ')}
+              </span>
+            </div>
+            <div>
+              <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
+                Month Direct Matches
+              </span>
+              <span className="font-mono text-[#1C1917]">
+                {promptPreview.routingSummary.monthMatchedCount} /{' '}
+                {promptPreview.totalLedgerTriggers} total
+              </span>
+            </div>
+          </div>
+
+          {promptPreview.routingSummary.monthCoverageNote && (
+            <div className="rounded border border-[#9A3412]/30 bg-[#9A3412]/5 px-3.5 py-2 text-xs text-[#9A3412]">
+              {promptPreview.routingSummary.monthCoverageNote}
+            </div>
+          )}
+
+          <div className="space-y-3">
+            <div className="space-y-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                System Instruction ({previewTab === 'local' ? 'Local Private LLM' : 'Public LLM'})
+              </span>
+              <pre className="max-h-56 overflow-auto rounded border border-[#E5DFD3] bg-[#F3EFE6]/60 p-3 text-xs font-mono whitespace-pre-wrap text-[#1C1917]">
+                {activePreviewBundle.systemInstruction}
+              </pre>
+            </div>
+
+            <div className="space-y-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                User Prompt &amp; Routed Compact Ledger JSON
+              </span>
+              <pre className="max-h-80 overflow-auto rounded border border-[#E5DFD3] bg-[#F3EFE6]/60 p-3 text-xs font-mono whitespace-pre-wrap text-[#1C1917]">
+                {activePreviewBundle.userPrompt}
+              </pre>
+            </div>
+          </div>
         </div>
       )}
 
@@ -309,16 +610,56 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
                 }`}
               >
                 {result.answer.supportedInAd
-                  ? 'Supported Trigger Windows Found in AD'
-                  : 'Not Supported / Low Support in Selected AD'}
+                  ? 'Supported Trigger Windows Found in Ledger'
+                  : 'Not Supported / Low Support in Routed Window'}
               </span>
             </div>
             <div className="font-mono text-xs tabular-nums text-[#57534E]">
-              Read: {result.ledgerFilesRead.join(', ')} ({(result.ledgerBytesRead / 1024).toFixed(1)} KB) ·{' '}
-              {result.triggersScannedCount}/{result.totalLedgerTriggers} triggers ·{' '}
+              Read: {result.ledgerFilesRead.join(', ')} ({(result.ledgerBytesRead / 1024).toFixed(1)}{' '}
+              KB) · {result.triggersScannedCount}/{result.totalLedgerTriggers} triggers ·{' '}
               {result.providerUsed.toUpperCase()} ({result.modelUsed})
             </div>
           </div>
+
+          {result.routingSummary && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs bg-[#F3EFE6]/70 border border-[#E5DFD3] rounded-md p-3.5">
+              <div>
+                <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
+                  Target Month Resolved
+                </span>
+                <span className="font-mono text-[#1C1917]">
+                  {result.routingSummary.targetMonthLabel} ({result.routingSummary.monthMatchedCount}{' '}
+                  direct match)
+                </span>
+              </div>
+              <div>
+                <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
+                  {result.routingSummary.autoRoutedDasha
+                    ? 'Auto-Resolved Dasha Window(s)'
+                    : 'Pinned Dasha Window'}
+                </span>
+                <span className="font-mono text-[#1C1917]">
+                  {result.routingSummary.resolvedAdWindows.join(' ; ')}
+                </span>
+              </div>
+              <div>
+                <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
+                  {result.routingSummary.autoRoutedDomain
+                    ? 'Auto-Routed Domain(s)'
+                    : 'Selected Domain'}
+                </span>
+                <span className="font-mono text-[#1C1917]">
+                  {result.matchedDomains.join(', ')}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {result.routingSummary?.monthCoverageNote && (
+            <div className="rounded border border-[#9A3412]/30 bg-[#9A3412]/5 px-3.5 py-2 text-xs text-[#9A3412]">
+              {result.routingSummary.monthCoverageNote}
+            </div>
+          )}
 
           <div className="space-y-2">
             <h2 className="font-serif text-xl font-semibold text-[#1C1917]">Verdict Summary</h2>
