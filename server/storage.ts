@@ -3,10 +3,11 @@ import path from 'path';
 import type {
   AdCacheArtifact,
   AppSettings,
+  DomainId,
   ManifestArtifact,
   MdCacheArtifact,
   ModelProfileId,
-  PdLedgerArtifact,
+  PdDomainLedgerArtifact,
   ProfileSummary,
   TransitBundleMetadata,
 } from '../src/shared/lifeline.ts';
@@ -29,7 +30,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   anthropicModel: 'claude-sonnet-4-5',
   anthropicBaseUrl: 'https://api.anthropic.com/v1/messages',
   anthropicHasApiKey: false,
-  qaProvider: 'gemini',
+  qaProvider: 'private',
   privateLlmBaseUrl: '',
   privateLlmModel: '',
   privateLlmAuthHeaderName: 'Authorization',
@@ -92,7 +93,7 @@ export function readStoredSettingsRaw(): StoredSettings {
   try {
     const raw = JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf8')) as Partial<StoredSettings>;
     const qaProvider =
-      raw.qaProvider === 'anthropic' || raw.qaProvider === 'private' ? raw.qaProvider : 'gemini';
+      raw.qaProvider === 'gemini' || raw.qaProvider === 'anthropic' ? raw.qaProvider : 'private';
     return {
       natalEndpointTemplate: raw.natalEndpointTemplate || DEFAULT_SETTINGS.natalEndpointTemplate,
       transitEndpointTemplate:
@@ -232,7 +233,15 @@ function summarizeModelCaches(profileDir: string, modelProfile: ModelProfileId) 
   for (const f of files) {
     if (f.startsWith('md_') && f.endsWith('.json')) mdCount++;
     else if (f.startsWith('ad_') && f.endsWith('.json')) adCount++;
-    else if (f.startsWith('ledger_') && f.endsWith('.json')) ledgerCount++;
+  }
+  const ledgersRoot = resolveSafeFile(dir, 'ledgers');
+  if (fs.existsSync(ledgersRoot)) {
+    const adDirs = fs.readdirSync(ledgersRoot, { withFileTypes: true });
+    for (const adDir of adDirs) {
+      if (!adDir.isDirectory()) continue;
+      const dFiles = fs.readdirSync(resolveSafeFile(ledgersRoot, adDir.name));
+      ledgerCount += dFiles.filter((df) => df.endsWith('.json')).length;
+    }
   }
   return { mdCount, adCount, ledgerCount };
 }
@@ -632,28 +641,70 @@ export function readAdCache(
   return JSON.parse(fs.readFileSync(target, 'utf8')) as AdCacheArtifact;
 }
 
-export function savePdLedger(personId: string, artifact: PdLedgerArtifact): PdLedgerArtifact {
+export function savePdDomainLedger(
+  personId: string,
+  artifact: PdDomainLedgerArtifact
+): PdDomainLedgerArtifact {
   const dir = getCacheDir(personId, artifact.modelProfile);
   const key = makeAdKey(artifact.mdLord, artifact.adLord);
-  fs.writeFileSync(
-    resolveSafeFile(dir, `ledger_${key}.json`),
-    JSON.stringify(artifact, null, 2),
-    'utf8'
-  );
-  return artifact;
+  const adLedgerDir = resolveSafeFile(dir, `ledgers/${key}`);
+  fs.mkdirSync(adLedgerDir, { recursive: true });
+
+  const safeDomain = validateSafeKey(artifact.domainId, 'domainId');
+  const fileName = `${safeDomain}.json`;
+  const target = resolveSafeFile(adLedgerDir, fileName);
+
+  const initialJson = JSON.stringify({ ...artifact, fileName }, null, 2);
+  const bytes = Buffer.byteLength(initialJson, 'utf8');
+  const finalArtifact: PdDomainLedgerArtifact = {
+    ...artifact,
+    fileName,
+    bytes,
+  };
+
+  fs.writeFileSync(target, JSON.stringify(finalArtifact, null, 2), 'utf8');
+  return finalArtifact;
 }
 
-export function readPdLedger(
+export function readPdDomainLedger(
+  personId: string,
+  modelProfile: ModelProfileId,
+  mdLord: string,
+  adLord: string,
+  domainId: DomainId
+): PdDomainLedgerArtifact | null {
+  const dir = getCacheDir(personId, modelProfile);
+  const key = makeAdKey(mdLord, adLord);
+  const safeDomain = validateSafeKey(domainId, 'domainId');
+  const target = resolveSafeFile(dir, `ledgers/${key}/${safeDomain}.json`);
+  if (!fs.existsSync(target)) return null;
+  return JSON.parse(fs.readFileSync(target, 'utf8')) as PdDomainLedgerArtifact;
+}
+
+export function listPdDomainLedgersForAd(
   personId: string,
   modelProfile: ModelProfileId,
   mdLord: string,
   adLord: string
-): PdLedgerArtifact | null {
+): PdDomainLedgerArtifact[] {
   const dir = getCacheDir(personId, modelProfile);
   const key = makeAdKey(mdLord, adLord);
-  const target = resolveSafeFile(dir, `ledger_${key}.json`);
-  if (!fs.existsSync(target)) return null;
-  return JSON.parse(fs.readFileSync(target, 'utf8')) as PdLedgerArtifact;
+  const adLedgerDir = resolveSafeFile(dir, `ledgers/${key}`);
+  if (!fs.existsSync(adLedgerDir)) return [];
+
+  const files = fs.readdirSync(adLedgerDir);
+  const results: PdDomainLedgerArtifact[] = [];
+  for (const f of files) {
+    if (!f.endsWith('.json')) continue;
+    try {
+      results.push(
+        JSON.parse(fs.readFileSync(resolveSafeFile(adLedgerDir, f), 'utf8')) as PdDomainLedgerArtifact
+      );
+    } catch {
+      // skip invalid file
+    }
+  }
+  return results;
 }
 
 export interface ProfileCachesSnapshot {
@@ -661,12 +712,12 @@ export interface ProfileCachesSnapshot {
   gemini: {
     mdCaches: MdCacheArtifact[];
     adCaches: AdCacheArtifact[];
-    pdLedgers: PdLedgerArtifact[];
+    domainLedgers: PdDomainLedgerArtifact[];
   };
   anthropic: {
     mdCaches: MdCacheArtifact[];
     adCaches: AdCacheArtifact[];
-    pdLedgers: PdLedgerArtifact[];
+    domainLedgers: PdDomainLedgerArtifact[];
   };
 }
 
@@ -675,7 +726,7 @@ function readAllForModelProfile(personId: string, modelProfile: ModelProfileId) 
   const files = fs.readdirSync(dir);
   const mdCaches: MdCacheArtifact[] = [];
   const adCaches: AdCacheArtifact[] = [];
-  const pdLedgers: PdLedgerArtifact[] = [];
+  const domainLedgers: PdDomainLedgerArtifact[] = [];
 
   for (const f of files) {
     if (!f.endsWith('.json')) continue;
@@ -683,13 +734,32 @@ function readAllForModelProfile(personId: string, modelProfile: ModelProfileId) 
       const content = JSON.parse(fs.readFileSync(resolveSafeFile(dir, f), 'utf8'));
       if (f.startsWith('md_')) mdCaches.push(content as MdCacheArtifact);
       else if (f.startsWith('ad_')) adCaches.push(content as AdCacheArtifact);
-      else if (f.startsWith('ledger_')) pdLedgers.push(content as PdLedgerArtifact);
     } catch {
       // ignore corrupted cache
     }
   }
 
-  return { mdCaches, adCaches, pdLedgers };
+  const ledgersRoot = resolveSafeFile(dir, 'ledgers');
+  if (fs.existsSync(ledgersRoot)) {
+    const adDirs = fs.readdirSync(ledgersRoot, { withFileTypes: true });
+    for (const adDir of adDirs) {
+      if (!adDir.isDirectory()) continue;
+      const adSubDir = resolveSafeFile(ledgersRoot, adDir.name);
+      const dFiles = fs.readdirSync(adSubDir);
+      for (const df of dFiles) {
+        if (!df.endsWith('.json')) continue;
+        try {
+          domainLedgers.push(
+            JSON.parse(fs.readFileSync(resolveSafeFile(adSubDir, df), 'utf8')) as PdDomainLedgerArtifact
+          );
+        } catch {
+          // skip
+        }
+      }
+    }
+  }
+
+  return { mdCaches, adCaches, domainLedgers };
 }
 
 export function listProfileCaches(personId: string): ProfileCachesSnapshot {

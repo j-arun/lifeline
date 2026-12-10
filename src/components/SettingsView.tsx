@@ -221,9 +221,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onSaved })
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-1 bg-[#EBE5D8] rounded-md">
             {(
               [
+                ['private', 'Private LLM (Default)'],
                 ['gemini', 'Public: Gemini'],
                 ['anthropic', 'Public: Anthropic'],
-                ['private', 'Private LLM (OpenAI-Compatible)'],
               ] as const
             ).map(([id, label]) => (
               <button

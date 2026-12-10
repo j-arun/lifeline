@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Send, Sparkles } from 'lucide-react';
 import {
+  getModelProfileLabel,
   LIFELINE_DOMAINS,
   type AppSettings,
   type DomainId,
@@ -11,8 +12,9 @@ import type { LoadedProfileBundle } from './NatalAtlasView';
 interface QaConsoleViewProps {
   bundle: LoadedProfileBundle;
   settings: AppSettings;
-  initialProfile: ModelProfileId;
-  initialWindow: { mdLord: string; adLord: string };
+  activeProfile: ModelProfileId;
+  initialWindow: { mdLord: string; adLord: string; domainId?: DomainId };
+  onOpenSettings?: () => void;
 }
 
 interface QaResponsePayload {
@@ -34,29 +36,33 @@ interface QaResponsePayload {
   providerUsed: string;
   sourceProfile: ModelProfileId;
   matchedDomains: string[];
+  ledgerFilesRead: string[];
+  ledgerBytesRead: number;
   triggersScannedCount: number;
   totalLedgerTriggers: number;
 }
 
 const PRESET_QUESTIONS = [
   'I resigned from my job during this PD/AD. What is the timeline when I will get a new job back, or does this AD not support it?',
-  'Will I get married or form a committed partnership during this AD, and which dates stand out?',
+  'Will romance, marriage, or a committed relationship happen during this AD, and which dates stand out?',
   'What property acquisition, relocation, or legal risk windows appear across all PDs in this AD?',
 ];
 
 export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
   bundle,
   settings,
-  initialProfile,
+  activeProfile,
   initialWindow,
+  onOpenSettings,
 }) => {
-  const [sourceProfile, setSourceProfile] = useState<ModelProfileId>(initialProfile);
   const [mdLord, setMdLord] = useState(initialWindow.mdLord);
   const [adLord, setAdLord] = useState(initialWindow.adLord);
-  const [providerOverride, setProviderOverride] = useState<'gemini' | 'anthropic' | 'private'>(
-    settings.qaProvider
+  const [providerOverride, setProviderOverride] = useState<'private' | 'gemini'>(
+    settings.qaProvider === 'gemini' ? 'gemini' : 'private'
   );
-  const [domainFilter, setDomainFilter] = useState<'auto' | DomainId>('auto');
+  const [domainFilter, setDomainFilter] = useState<'auto' | DomainId>(
+    initialWindow.domainId || 'auto'
+  );
   const [question, setQuestion] = useState(PRESET_QUESTIONS[0]);
 
   const [loading, setLoading] = useState(false);
@@ -66,6 +72,8 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
   const selectedMdObj =
     bundle.dashaMasterTree.mahadashas.find((m) => m.mdLord === mdLord) ||
     bundle.dashaMasterTree.mahadashas[0];
+
+  const profileLabel = getModelProfileLabel(activeProfile);
 
   async function handleAsk(e: React.FormEvent) {
     e.preventDefault();
@@ -78,7 +86,7 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            modelProfile: sourceProfile,
+            modelProfile: activeProfile,
             mdLord,
             adLord,
             providerOverride,
@@ -101,16 +109,17 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
     <div className="mx-auto max-w-[1180px] px-6 py-8 space-y-8">
       <div className="border-b border-[#E5DFD3] pb-6 space-y-2">
         <p className="text-xs font-medium tracking-widest uppercase text-[#9A3412]">
-          {bundle.profile.personId} · Downstream Runtime Q&amp;A Engine
+          {bundle.profile.personId} · Logged-In Cache Profile: {profileLabel}
         </p>
         <h1 className="font-serif text-3xl font-semibold text-[#1C1917]">
-          Query the All-PD Event-Trigger Ledger
+          Downstream Q&amp;A (Per-Domain Ledger Routing)
         </h1>
         <p className="text-sm text-[#57534E] max-w-3xl leading-relaxed">
-          Reads the cached <span className="font-mono text-[#1C1917]">Gemini</span> or{' '}
-          <span className="font-mono text-[#1C1917]">Anthropic</span> Event-Trigger Ledger across{' '}
-          <strong className="text-[#1C1917]">all PDs inside the selected AD</strong> and grounds
-          every answer using either Public LLMs (Gemini / Anthropic) or your Custom Private LLM.
+          Routes each question strictly to its standalone domain ledger file (e.g.,{' '}
+          <span className="font-mono text-[#1C1917]">career.json</span> or{' '}
+          <span className="font-mono text-[#1C1917]">relationships.json</span>) inside your{' '}
+          <strong className="text-[#1C1917]">{profileLabel}</strong> cache so Private and Public
+          LLMs reason accurately without reading a bloated 7-domain dump.
         </p>
       </div>
 
@@ -118,21 +127,7 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
         onSubmit={handleAsk}
         className="border border-[#E5DFD3] bg-[#F3EFE6]/55 rounded-lg p-6 space-y-5"
       >
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-          <div className="space-y-1.5">
-            <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-              Source Ledger Profile
-            </label>
-            <select
-              value={sourceProfile}
-              onChange={(e) => setSourceProfile(e.target.value as ModelProfileId)}
-              className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-2 text-xs font-medium"
-            >
-              <option value="gemini">Gemini Cache Ledger</option>
-              <option value="anthropic">Anthropic Cache Ledger</option>
-            </select>
-          </div>
-
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="space-y-1.5">
             <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
               Mahadasha (MD)
@@ -175,46 +170,88 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
 
           <div className="space-y-1.5">
             <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-              Runtime Q&amp;A LLM
-            </label>
-            <select
-              value={providerOverride}
-              onChange={(e) =>
-                setProviderOverride(e.target.value as 'gemini' | 'anthropic' | 'private')
-              }
-              className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-2 text-xs font-medium"
-            >
-              <option value="gemini">Public: Gemini</option>
-              <option value="anthropic">Public: Anthropic</option>
-              <option value="private">Custom Private LLM</option>
-            </select>
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-              Domain Scope
+              Target Domain Ledger File
             </label>
             <select
               value={domainFilter}
               onChange={(e) => setDomainFilter(e.target.value as 'auto' | DomainId)}
               className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-2 text-xs font-medium"
             >
-              <option value="auto">Auto-Detect From Question</option>
+              <option value="auto">Auto-Route From Question</option>
               {LIFELINE_DOMAINS.map((d) => (
                 <option key={d.id} value={d.id}>
-                  {d.name}
+                  {d.id}.json ({d.shortLabel})
                 </option>
               ))}
             </select>
           </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+              Downstream Q&amp;A Engine
+            </label>
+            <div className="grid grid-cols-2 gap-1 p-1 bg-[#EBE5D8] rounded">
+              <button
+                type="button"
+                onClick={() => setProviderOverride('private')}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                  providerOverride === 'private'
+                    ? 'bg-[#FBF9F5] text-[#1C1917] shadow-xs'
+                    : 'text-[#57534E] hover:text-[#1C1917]'
+                }`}
+              >
+                Private LLM
+              </button>
+              <button
+                type="button"
+                onClick={() => setProviderOverride('gemini')}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                  providerOverride === 'gemini'
+                    ? 'bg-[#FBF9F5] text-[#1C1917] shadow-xs'
+                    : 'text-[#57534E] hover:text-[#1C1917]'
+                }`}
+              >
+                Gemini
+              </button>
+            </div>
+          </div>
         </div>
+
+        {providerOverride === 'private' &&
+          (!settings.privateLlmBaseUrl || !settings.privateLlmModel) && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3.5 py-2.5 text-xs text-[#57534E]">
+              <span>
+                <strong className="text-[#1C1917]">Private LLM (Default):</strong> Configure your
+                Private LLM Base URL and Model in Settings, or switch to{' '}
+                <strong className="text-[#1C1917]">Gemini</strong> on demand.
+              </span>
+              <div className="flex items-center gap-3 shrink-0">
+                {onOpenSettings && (
+                  <button
+                    type="button"
+                    onClick={onOpenSettings}
+                    className="font-medium text-[#9A3412] hover:underline whitespace-nowrap"
+                  >
+                    Open Settings
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setProviderOverride('gemini')}
+                  className="rounded border border-[#D6CEBE] bg-[#F3EFE6] px-2.5 py-1 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8] whitespace-nowrap"
+                >
+                  Point to Gemini
+                </button>
+              </div>
+            </div>
+          )}
 
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label className="text-xs font-semibold uppercase tracking-wider text-[#57534E]">
               Ask Downstream Q&amp;A
             </label>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-3">
               {PRESET_QUESTIONS.map((pq, i) => (
                 <button
                   key={i}
@@ -232,14 +269,17 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
             required
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
-            placeholder="Ask a direct life question across the entire AD ledger..."
+            placeholder="Ask a direct life question..."
             className="w-full rounded-md border border-[#D6CEBE] bg-[#FBF9F5] p-3 text-sm text-[#1C1917] focus:border-[#9A3412] focus:outline-none"
           />
         </div>
 
         <div className="flex items-center justify-between">
           <span className="text-xs text-[#57534E]">
-            Scans all PDs inside <span className="font-mono text-[#1C1917]">{mdLord} &gt; {adLord}</span>
+            Source cache: <strong className="text-[#1C1917]">{profileLabel}</strong> · Window:{' '}
+            <span className="font-mono text-[#1C1917]">
+              {mdLord} &gt; {adLord}
+            </span>
           </span>
           <button
             type="submit"
@@ -247,7 +287,7 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
             className="inline-flex items-center gap-2 rounded-md bg-[#9A3412] px-5 py-2.5 text-sm font-medium text-[#FBF9F5] hover:bg-[#7C2D12] disabled:opacity-60 transition-colors"
           >
             <Send className="w-4 h-4" />
-            {loading ? 'Scanning Ledger...' : 'Resolve Timeline'}
+            {loading ? 'Reading Domain Ledger...' : 'Resolve Timeline'}
           </button>
         </div>
       </form>
@@ -274,9 +314,9 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
               </span>
             </div>
             <div className="font-mono text-xs tabular-nums text-[#57534E]">
-              {result.providerUsed.toUpperCase()} ({result.modelUsed}) · Ledger:{' '}
-              {result.sourceProfile.toUpperCase()} · {result.triggersScannedCount}/
-              {result.totalLedgerTriggers} triggers scanned
+              Read: {result.ledgerFilesRead.join(', ')} ({(result.ledgerBytesRead / 1024).toFixed(1)} KB) ·{' '}
+              {result.triggersScannedCount}/{result.totalLedgerTriggers} triggers ·{' '}
+              {result.providerUsed.toUpperCase()} ({result.modelUsed})
             </div>
           </div>
 
@@ -294,7 +334,7 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
           {result.answer.recommendedWindows.length > 0 && (
             <div className="space-y-3">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-[#57534E]">
-                Cited PD &amp; Date Windows From Event-Trigger Ledger
+                Cited PD &amp; Date Windows From {result.ledgerFilesRead.join(', ')}
               </h3>
               <div className="divide-y divide-[#E5DFD3] border border-[#E5DFD3] rounded-md">
                 {result.answer.recommendedWindows.map((win, idx) => (

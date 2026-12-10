@@ -619,14 +619,18 @@ export interface EventTriggerEntry {
   eventDescription: string;
 }
 
-export interface PdLedgerArtifact {
-  layer: 'LAYER_4_5_AD_LEDGER';
+export interface PdDomainLedgerArtifact {
+  layer: 'LAYER_4_5_DOMAIN_LEDGER';
   modelProfile: ModelProfileId;
   modelUsed: string;
   profileCode: string;
   mdLord: string;
   adLord: string;
   adSpan: string;
+  domainId: DomainId;
+  domainName: string;
+  fileName: string;
+  bytes: number;
   generatedAt: string;
   pdsProcessed: Array<{
     pdIndex: number;
@@ -637,6 +641,10 @@ export interface PdLedgerArtifact {
   }>;
   totalTriggers: number;
   triggers: EventTriggerEntry[];
+}
+
+export function getModelProfileLabel(profile: ModelProfileId): string {
+  return profile === 'anthropic' ? 'Anthropic Claude' : 'Gemini';
 }
 
 export interface TransitBundleMetadata {

@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { AppSettings, ModelProfileId, ProfileSummary } from './shared/lifeline';
+import {
+  getModelProfileLabel,
+  type AppSettings,
+  type DomainId,
+  type ModelProfileId,
+  type ProfileSummary,
+} from './shared/lifeline';
 import { NatalAtlasView, type LoadedProfileBundle } from './components/NatalAtlasView';
 import { OnboardingView } from './components/OnboardingView';
 import { PipelineLedgerView } from './components/PipelineLedgerView';
@@ -14,17 +20,17 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [profiles, setProfiles] = useState<ProfileSummary[]>([]);
   const [activeBundle, setActiveBundle] = useState<LoadedProfileBundle | null>(null);
+  const [activeProfile, setActiveProfile] = useState<ModelProfileId>('gemini');
   const [promptWindow, setPromptWindow] = useState({
     mdLord: 'Venus',
     adLord: 'Saturn',
     pdLord: 'Mercury',
   });
   const [qaTarget, setQaTarget] = useState<{
-    profile: ModelProfileId;
     mdLord: string;
     adLord: string;
+    domainId?: DomainId;
   }>({
-    profile: 'gemini',
     mdLord: 'Venus',
     adLord: 'Saturn',
   });
@@ -47,7 +53,7 @@ export default function App() {
     refreshInitial();
   }, [refreshInitial]);
 
-  async function handleSelectProfile(personId: string) {
+  async function handleSelectProfile(personId: string, profile: ModelProfileId) {
     setLoadingProfile(true);
     setGlobalError(null);
     try {
@@ -55,6 +61,7 @@ export default function App() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to load profile.');
       setActiveBundle(data as LoadedProfileBundle);
+      setActiveProfile(profile);
       setView('atlas');
     } catch (err) {
       setGlobalError(err instanceof Error ? err.message : 'Profile load failed.');
@@ -63,9 +70,10 @@ export default function App() {
     }
   }
 
-  function handleOnboarded(bundle: unknown) {
+  function handleOnboarded(bundle: unknown, profile: ModelProfileId) {
     const loaded = bundle as LoadedProfileBundle;
     setActiveBundle(loaded);
+    setActiveProfile(profile);
     refreshInitial();
     setView('atlas');
   }
@@ -75,8 +83,8 @@ export default function App() {
     setView('prompts');
   }
 
-  function handleOpenQa(profile: ModelProfileId, mdLord: string, adLord: string) {
-    setQaTarget({ profile, mdLord, adLord });
+  function handleOpenQa(mdLord: string, adLord: string, domainId?: DomainId) {
+    setQaTarget({ mdLord, adLord, domainId });
     setView('qa');
   }
 
@@ -98,9 +106,9 @@ export default function App() {
           <nav className="flex items-center gap-5 overflow-x-auto text-sm font-medium text-[#57534E]">
             {(
               [
-                ['onboarding', 'Onboarding', false],
+                ['onboarding', 'Login / Onboard', false],
                 ['atlas', 'Natal Atlas', !activeBundle],
-                ['pipeline', 'Pipeline & Ledger', !activeBundle],
+                ['pipeline', 'Pipeline & Ledgers', !activeBundle],
                 ['prompts', 'Prompts', !activeBundle],
                 ['qa', 'Q&A Console', !activeBundle],
                 ['settings', 'Settings', false],
@@ -127,7 +135,9 @@ export default function App() {
               onClick={() => setView(activeBundle ? 'onboarding' : 'settings')}
               className="rounded-md bg-[#1C1917] px-4 py-2 text-xs font-medium text-[#FBF9F5] hover:bg-[#1C1917]/85 transition-colors whitespace-nowrap shrink-0"
             >
-              {activeBundle ? 'Switch Profile' : 'Endpoints'}
+              {activeBundle
+                ? `Switch (${getModelProfileLabel(activeProfile)})`
+                : 'Endpoints'}
             </button>
           </div>
         </div>
@@ -153,6 +163,7 @@ export default function App() {
             profiles={profiles}
             settings={settings}
             activePersonId={activeBundle?.profile.personId || null}
+            activeProfile={activeProfile}
             onOnboarded={handleOnboarded}
             onSelectProfile={handleSelectProfile}
             onOpenSettings={() => setView('settings')}
@@ -166,6 +177,7 @@ export default function App() {
         {view === 'pipeline' && activeBundle && (
           <PipelineLedgerView
             bundle={activeBundle}
+            activeProfile={activeProfile}
             onOpenQa={handleOpenQa}
             onRefreshProfiles={refreshInitial}
           />
@@ -179,8 +191,9 @@ export default function App() {
           <QaConsoleView
             bundle={activeBundle}
             settings={settings}
-            initialProfile={qaTarget.profile}
-            initialWindow={{ mdLord: qaTarget.mdLord, adLord: qaTarget.adLord }}
+            activeProfile={activeProfile}
+            initialWindow={qaTarget}
+            onOpenSettings={() => setView('settings')}
           />
         )}
 

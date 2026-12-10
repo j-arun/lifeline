@@ -1,0 +1,11 @@
+{
+  "natalEndpointTemplate": "http://localhost:3000/api/natal/v1/dump/{personId}",
+  "transitEndpointTemplate": "http://localhost:3000/api/transit/dump?personId={personId}&from={from}&to={to}",
+  "maxMonthsPerTransitChunk": 12,
+  "qaProvider": "private",
+  "geminiModel": "gemini-4-hydrogen",
+  "privateLlmBaseUrl": "",
+  "privateLlmModel": "",
+  "privateLlmAuthHeaderName": "Authorization",
+  "privateLlmHasAuthToken": false
+}

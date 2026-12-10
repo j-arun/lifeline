@@ -1,13 +1,19 @@
 import React, { useState } from 'react';
 import { ArrowRight, Database, FileText, FolderOpen, Globe } from 'lucide-react';
-import type { AppSettings, ProfileSummary } from '../shared/lifeline';
+import {
+  getModelProfileLabel,
+  type AppSettings,
+  type ModelProfileId,
+  type ProfileSummary,
+} from '../shared/lifeline';
 
 interface OnboardingViewProps {
   profiles: ProfileSummary[];
   settings: AppSettings;
   activePersonId: string | null;
-  onOnboarded: (bundle: unknown) => void;
-  onSelectProfile: (personId: string) => void;
+  activeProfile: ModelProfileId;
+  onOnboarded: (bundle: unknown, profile: ModelProfileId) => void;
+  onSelectProfile: (personId: string, profile: ModelProfileId) => void;
   onOpenSettings: () => void;
 }
 
@@ -15,11 +21,13 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
   profiles,
   settings,
   activePersonId,
+  activeProfile,
   onOnboarded,
   onSelectProfile,
   onOpenSettings,
 }) => {
-  const [personId, setPersonId] = useState('NV1-XMHEB8');
+  const [personId, setPersonId] = useState(activePersonId || 'NV1-XMHEB8');
+  const [selectedProfile, setSelectedProfile] = useState<ModelProfileId>(activeProfile);
   const [sourceMode, setSourceMode] = useState<'rest' | 'sample' | 'raw'>('sample');
   const [rawDumpText, setRawDumpText] = useState('');
   const [loading, setLoading] = useState(false);
@@ -30,8 +38,8 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
     personId.trim() || 'NV1-XMHEB8'
   );
   const isSelfPortConflict =
-    (resolvedPreviewUrl.includes('localhost:3000/api/natal/') ||
-      resolvedPreviewUrl.includes('127.0.0.1:3000/api/natal/')) &&
+    (resolvedPreviewUrl.includes('localhost:7001/api/natal/') ||
+      resolvedPreviewUrl.includes('127.0.0.1:7001/api/natal/')) &&
     sourceMode === 'rest';
 
   async function handleSubmit(e: React.FormEvent) {
@@ -52,7 +60,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
       if (!res.ok) {
         throw new Error(data.error || 'Failed to onboard profile.');
       }
-      onOnboarded(data);
+      onOnboarded(data, selectedProfile);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unexpected onboarding error.');
     } finally {
@@ -63,21 +71,21 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
   return (
     <div className="mx-auto max-w-[1200px] px-6 py-10">
       <div className="grid grid-cols-1 gap-10 lg:grid-cols-12 items-start">
-        {/* Left Editorial Introduction & Person ID Onboarding Form */}
+        {/* Left Editorial Introduction & Login / Onboarding Form */}
         <div className="lg:col-span-7 space-y-8">
           <div className="space-y-3">
             <p className="text-xs font-medium tracking-widest uppercase text-[#57534E]">
-              Layer 1 Onboarding · Timeless Natal Dictionary
+              Session Login &amp; Layer 1 Onboarding · Zero PII Dictionary
             </p>
             <h1 className="font-serif text-3xl sm:text-4xl font-semibold tracking-tight text-[#1C1917]">
-              Onboard a Person ID & Build the Natal Footprint Dictionary
+              Sign In With Person ID &amp; Profile
             </h1>
             <p className="text-[15px] leading-relaxed text-[#57534E] max-w-2xl">
-              Enter only a <span className="font-mono text-[#1C1917]">person_id</span>. Lifeline provisions an
-              isolated server folder with dual <span className="font-mono text-[#1C1917]">Gemini</span> and{' '}
-              <span className="font-mono text-[#1C1917]">Anthropic</span> cache directories, computes every
-              missing divisional chart across <span className="font-mono text-[#1C1917]">D1–D144</span>, and
-              stores zero PII. Age brackets are entered later per MD and AD cache run.
+              Enter your <span className="font-mono text-[#1C1917]">person_id</span> and select a
+              single LLM profile (<span className="font-mono text-[#1C1917]">Gemini</span> or{' '}
+              <span className="font-mono text-[#1C1917]">Anthropic Claude</span>). Your active
+              session locks strictly to that profile so MD Cache, AD Cache, and 7-Domain Ledgers
+              never trigger both LLMs at once.
             </p>
           </div>
 
@@ -85,22 +93,42 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
             onSubmit={handleSubmit}
             className="border border-[#E5DFD3] bg-[#F3EFE6]/60 rounded-lg p-6 sm:p-8 space-y-6"
           >
-            <div className="space-y-2">
-              <label
-                htmlFor="personId"
-                className="block text-xs font-semibold uppercase tracking-wider text-[#57534E]"
-              >
-                Person ID (Login & REST Lookup Key)
-              </label>
-              <input
-                id="personId"
-                type="text"
-                required
-                value={personId}
-                onChange={(e) => setPersonId(e.target.value)}
-                placeholder="NV1-XMHEB8"
-                className="w-full rounded-md border border-[#D6CEBE] bg-[#FBF9F5] px-3.5 py-2.5 font-mono text-sm text-[#1C1917] focus:border-[#9A3412] focus:outline-none"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-5">
+              <div className="sm:col-span-7 space-y-2">
+                <label
+                  htmlFor="personId"
+                  className="block text-xs font-semibold uppercase tracking-wider text-[#57534E]"
+                >
+                  Person ID (Login &amp; REST Key)
+                </label>
+                <input
+                  id="personId"
+                  type="text"
+                  required
+                  value={personId}
+                  onChange={(e) => setPersonId(e.target.value)}
+                  placeholder="NV1-XMHEB8"
+                  className="w-full rounded-md border border-[#D6CEBE] bg-[#FBF9F5] px-3.5 py-2.5 font-mono text-sm text-[#1C1917] focus:border-[#9A3412] focus:outline-none"
+                />
+              </div>
+
+              <div className="sm:col-span-5 space-y-2">
+                <label
+                  htmlFor="loginProfile"
+                  className="block text-xs font-semibold uppercase tracking-wider text-[#57534E]"
+                >
+                  Profile
+                </label>
+                <select
+                  id="loginProfile"
+                  value={selectedProfile}
+                  onChange={(e) => setSelectedProfile(e.target.value as ModelProfileId)}
+                  className="w-full rounded-md border border-[#D6CEBE] bg-[#FBF9F5] px-3.5 py-2.5 text-sm font-medium text-[#1C1917] focus:border-[#9A3412] focus:outline-none"
+                >
+                  <option value="gemini">Gemini</option>
+                  <option value="anthropic">Anthropic Claude</option>
+                </select>
+              </div>
             </div>
 
             <div className="space-y-2.5">
@@ -164,8 +192,8 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                 <p className="font-mono text-[#1C1917] break-all">{resolvedPreviewUrl}</p>
                 {isSelfPortConflict && (
                   <p className="text-[#9A3412] leading-relaxed">
-                    Port 3000 is serving Lifeline itself. Point Settings to your external REST host,
-                    or use Sample NV1-XMHEB8 / Paste NATAL_V1.
+                    Port 7001 is serving Lifeline itself. Point Settings to your external REST host
+                    (e.g., port 3000), or use Sample NV1-XMHEB8 / Paste NATAL_V1.
                   </p>
                 )}
               </div>
@@ -174,8 +202,9 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
             {sourceMode === 'sample' && (
               <p className="text-xs text-[#57534E] leading-relaxed">
                 Uses the attached <span className="font-mono text-[#1C1917]">NATAL_V1</span> dump for{' '}
-                <span className="font-mono text-[#1C1917]">NV1-XMHEB8</span> to initialize Layer 1B
-                charts, D1–D144 Vargas, and dual cache folders immediately.
+                <span className="font-mono text-[#1C1917]">NV1-XMHEB8</span> and logs you into the{' '}
+                <strong className="text-[#1C1917]">{getModelProfileLabel(selectedProfile)}</strong>{' '}
+                profile.
               </p>
             )}
 
@@ -204,16 +233,19 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
               </div>
             )}
 
-            <div className="flex items-center justify-between pt-2">
+            <div className="flex items-center justify-between pt-2 gap-4">
               <span className="text-xs text-[#57534E]">
-                Folder: <span className="font-mono text-[#1C1917]">data/profiles/{personId || '...'}</span>
+                Session: <span className="font-mono text-[#1C1917]">{personId || '...'}</span> ·{' '}
+                <strong className="text-[#1C1917]">{getModelProfileLabel(selectedProfile)}</strong>
               </span>
               <button
                 type="submit"
                 disabled={loading}
                 className="inline-flex items-center gap-2 rounded-md bg-[#9A3412] px-5 py-2.5 text-sm font-medium text-[#FBF9F5] hover:bg-[#7C2D12] disabled:opacity-60 transition-colors whitespace-nowrap"
               >
-                {loading ? 'Building Dictionary...' : 'Create Natal Dictionary'}
+                {loading
+                  ? 'Building Dictionary...'
+                  : `Onboard & Sign In (${getModelProfileLabel(selectedProfile)})`}
                 <ArrowRight className="w-4 h-4" />
               </button>
             </div>
@@ -227,7 +259,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
               Saved Dictionary Folders
             </h2>
             <span className="font-mono text-xs tabular-nums text-[#57534E]">
-              {profiles.length} {profiles.length === 1 ? 'profile' : 'profiles'}
+              Opens as {getModelProfileLabel(selectedProfile)}
             </span>
           </div>
 
@@ -236,8 +268,9 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
               <FolderOpen className="w-6 h-6 mx-auto text-[#57534E]" />
               <p className="text-sm font-medium text-[#1C1917]">No profiles onboarded yet</p>
               <p className="text-xs text-[#57534E] leading-relaxed">
-                Submit a <span className="font-mono">person_id</span> on the left to initialize its
-                Layer 1 Natal Dictionary and Gemini/Anthropic cache directories.
+                Submit a <span className="font-mono">person_id</span> and{' '}
+                <span className="font-mono">Profile</span> on the left to initialize its Natal
+                Dictionary and isolated cache folder.
               </p>
             </div>
           ) : (
@@ -248,7 +281,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                   <button
                     key={p.personId}
                     type="button"
-                    onClick={() => onSelectProfile(p.personId)}
+                    onClick={() => onSelectProfile(p.personId, selectedProfile)}
                     className={`w-full text-left p-4 transition-colors hover:bg-[#F3EFE6]/70 ${
                       isSelected ? 'bg-[#F3EFE6]' : ''
                     }`}
@@ -258,7 +291,9 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                         {p.personId}
                       </span>
                       <span className="text-xs font-medium text-[#9A3412]">
-                        {isSelected ? 'Active Session' : 'Open Profile'}
+                        {isSelected
+                          ? `Active · ${getModelProfileLabel(activeProfile)}`
+                          : `Sign in as ${getModelProfileLabel(selectedProfile)}`}
                       </span>
                     </div>
                     <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#57534E]">
@@ -273,12 +308,12 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                       <span aria-hidden="true">·</span>
                       <span>
                         Gemini {p.cachedSummary.gemini.mdCount} MD / {p.cachedSummary.gemini.adCount} AD /{' '}
-                        {p.cachedSummary.gemini.ledgerCount} Ledger
+                        {p.cachedSummary.gemini.ledgerCount} Domain Ledgers
                       </span>
                       <span aria-hidden="true">·</span>
                       <span>
-                        Anthropic {p.cachedSummary.anthropic.mdCount} MD / {p.cachedSummary.anthropic.adCount} AD /{' '}
-                        {p.cachedSummary.anthropic.ledgerCount} Ledger
+                        Claude {p.cachedSummary.anthropic.mdCount} MD / {p.cachedSummary.anthropic.adCount} AD /{' '}
+                        {p.cachedSummary.anthropic.ledgerCount} Domain Ledgers
                       </span>
                     </div>
                   </button>
@@ -289,23 +324,21 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
 
           <div className="border border-[#E5DFD3] rounded-lg p-5 bg-[#F3EFE6]/40 space-y-2.5">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-[#57534E]">
-              Dual-Profile Workbench Architecture
+              Single-Profile Execution &amp; 7-Domain Ledgers
             </h3>
             <ol className="space-y-2 text-xs text-[#57534E] leading-relaxed">
               <li>
-                <strong className="text-[#1C1917]">1. Timeless Natal Layer:</strong> Onboard{' '}
-                <span className="font-mono">person_id</span> once; compute D1–D144 Vargas &amp; Bhava
-                Chalit cusp Padas with zero PII.
+                <strong className="text-[#1C1917]">1. Single Active Profile:</strong> Signing in
+                with <span className="font-mono">Gemini</span> or{' '}
+                <span className="font-mono">Anthropic Claude</span> ensures MD, AD, and Domain
+                Ledger runs only execute on your logged-in engine.
               </li>
               <li>
-                <strong className="text-[#1C1917]">2. MD &amp; AD Caches (No Moon):</strong> Supply Age
-                From/To per MD or AD under either <span className="font-mono">Gemini</span> or{' '}
-                <span className="font-mono">Anthropic</span>, stripping Moon from multi-year transits.
-              </li>
-              <li>
-                <strong className="text-[#1C1917]">3. All-PD Ledger &amp; Q&amp;A:</strong> Restore Moon
-                across all 9 PDs in an AD, then query the complete event dictionary via Gemini,
-                Anthropic, or your Private LLM.
+                <strong className="text-[#1C1917]">2. 7 Standalone Domain Ledgers:</strong> Each AD
+                produces 7 focused JSON ledgers (<span className="font-mono">career.json</span>,{' '}
+                <span className="font-mono">relationships.json</span>,{' '}
+                <span className="font-mono">finance.json</span>, etc.) so downstream Private LLMs
+                read one crisp file per question.
               </li>
             </ol>
           </div>

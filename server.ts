@@ -8,7 +8,7 @@ import type {
   EventTriggerEntry,
   MdCacheArtifact,
   ModelProfileId,
-  PdLedgerArtifact,
+  PdDomainLedgerArtifact,
   TransitBundleMetadata,
 } from './src/shared/lifeline.ts';
 import { LIFELINE_DOMAINS } from './src/shared/lifeline.ts';
@@ -34,14 +34,14 @@ import {
   makeAdKey,
   readAdCache,
   readMdCache,
-  readPdLedger,
+  readPdDomainLedger,
   readProfileArtifactRaw,
   readSampleNatalDump,
   readSettings,
   readTransitBundle,
   saveAdCache,
   saveMdCache,
-  savePdLedger,
+  savePdDomainLedger,
   saveSettings,
   saveTransitBundle,
   validatePersonId,
@@ -55,7 +55,7 @@ import {
   stripMoonFromTransitDump,
 } from './server/transitProcessor.ts';
 
-const PORT = 3000;
+const PORT = Number(process.env.APP_PORT || 7001);
 const VALID_DOMAIN_IDS = new Set<DomainId>(LIFELINE_DOMAINS.map((d) => d.id));
 
 function validateHttpUrl(rawUrl: string): URL {
@@ -543,7 +543,8 @@ async function startServer() {
     }
   });
 
-  // Execute Layer 4/5: PD Event-Trigger Ledger across all PDs in the AD (or single PD merged into AD Ledger)
+  // Execute Layer 4/5: Per-Domain PD Event-Trigger Ledger across all PDs in the AD
+  // Saves standalone JSON file per domain: caches/<profile>/ledgers/<adKey>/<domainId>.json
   app.post('/api/profiles/:personId/execute/pd-ledger', async (req, res) => {
     try {
       const bundle = loadProfileBundle(req.params.personId);
@@ -551,8 +552,15 @@ async function startServer() {
       const modelProfile = validateModelProfile(body.modelProfile);
       const mdLord = String(body.mdLord || 'Venus');
       const adLord = String(body.adLord || 'Saturn');
+      const domainId = String(body.domainId || 'career') as DomainId;
       const pdScope = body.pdScope === 'single' ? 'single' : 'all';
       const targetPdIndex = body.pdIndex ? Number(body.pdIndex) : null;
+
+      const domainDef = LIFELINE_DOMAINS.find((d) => d.id === domainId);
+      if (!domainDef) {
+        res.status(400).json({ error: `Unknown domainId "${domainId}".` });
+        return;
+      }
 
       const matchedMd = bundle.dashaMasterTree.mahadashas.find(
         (m) => m.mdLord.toLowerCase() === mdLord.toLowerCase()
@@ -585,7 +593,6 @@ async function startServer() {
       if (pdScope === 'single' && targetPdIndex) {
         pdsToRun = matchedAd.pds.filter((p) => p.index === targetPdIndex);
       } else {
-        // When running across the AD, prioritize PDs that overlap the loaded transit window (or all if full AD loaded)
         const overlapPds = matchedAd.pds.filter((p) => {
           const slice = extractPdTransitSlice(
             transitBundle.rawMerged,
@@ -607,11 +614,12 @@ async function startServer() {
         return;
       }
 
-      const existingLedger = readPdLedger(
+      const existingLedger = readPdDomainLedger(
         bundle.profile.personId,
         modelProfile,
         matchedMd.mdLord,
-        matchedAd.adLord
+        matchedAd.adLord,
+        domainDef.id
       );
 
       const processedMap = new Map<
@@ -633,109 +641,124 @@ async function startServer() {
         );
       }
 
-      const adMacroNoMoonSummary = transitBundle.noMoonMacro.slice(0, 12000);
+      const adMacroNoMoonSummary = transitBundle.noMoonMacro.slice(0, 10000);
       let lastModelUsed = '';
 
-      for (const pdNode of pdsToRun) {
-        const pdSlice = extractPdTransitSlice(
-          transitBundle.rawMerged,
-          pdNode.startDate,
-          pdNode.endDate,
-          true
+      // Process PDs in small batches of 2 so single-domain execution remains fast and reliable
+      for (let i = 0; i < pdsToRun.length; i += 2) {
+        const batch = pdsToRun.slice(i, i + 2);
+        const batchResults = await Promise.all(
+          batch.map(async (pdNode) => {
+            const pdSlice = extractPdTransitSlice(
+              transitBundle.rawMerged,
+              pdNode.startDate,
+              pdNode.endDate,
+              true
+            );
+
+            const built = buildPdLedgerPrompt({
+              natalCore: bundle.natalCore,
+              houseStrength: bundle.houseStrengthAndStars,
+              balas: bundle.ashtakavargaAndBalas,
+              vargas: bundle.vargasCatalog,
+              mdLord: matchedMd.mdLord,
+              adLord: matchedAd.adLord,
+              pdNode,
+              domain: domainDef,
+              adCache,
+              adMacroNoMoonSummary,
+              pdTransitWithMoon: pdSlice.sliceText,
+            });
+
+            const { data, modelUsed } = await runProfileLlmJson<{
+              pdCapabilitySummary?: string;
+              triggers?: Array<Partial<EventTriggerEntry>>;
+            }>({
+              modelProfile,
+              systemInstruction: built.systemInstruction,
+              userPrompt: built.userPrompt,
+            });
+
+            return { pdNode, data, modelUsed };
+          })
         );
 
-        const built = buildPdLedgerPrompt({
-          natalCore: bundle.natalCore,
-          houseStrength: bundle.houseStrengthAndStars,
-          balas: bundle.ashtakavargaAndBalas,
-          vargas: bundle.vargasCatalog,
-          mdLord: matchedMd.mdLord,
-          adLord: matchedAd.adLord,
-          pdNode,
-          adCache,
-          adMacroNoMoonSummary,
-          pdTransitWithMoon: pdSlice.sliceText,
-        });
+        for (const { pdNode, data, modelUsed } of batchResults) {
+          lastModelUsed = modelUsed;
+          const normalizedTriggers: EventTriggerEntry[] = (data.triggers || []).map((t, idx) => {
+            const rawPol = String(t.polarity || 'Mixed');
+            const polarity: EventTriggerEntry['polarity'] =
+              rawPol === 'Breakthrough' ||
+              rawPol === 'Supportive' ||
+              rawPol === 'Caution' ||
+              rawPol === 'Friction'
+                ? rawPol
+                : 'Mixed';
 
-        const { data, modelUsed } = await runProfileLlmJson<{
-          pdCapabilitySummary?: string;
-          triggers?: Array<Partial<EventTriggerEntry>>;
-        }>({
-          modelProfile,
-          systemInstruction: built.systemInstruction,
-          userPrompt: built.userPrompt,
-        });
+            return {
+              triggerId:
+                t.triggerId ||
+                `PD${pdNode.index}-${domainDef.id.slice(0, 3).toUpperCase()}-${String(idx + 1).padStart(3, '0')}`,
+              pdIndex: pdNode.index,
+              pdLord: pdNode.pdLord,
+              domainId: domainDef.id,
+              scenarioId: String(t.scenarioId || domainDef.scenarios[0]?.id || 'S1.1'),
+              corridorId: String(
+                t.corridorId ||
+                  `${matchedMd.mdLord.slice(0, 3).toUpperCase()}-${matchedAd.adLord.slice(0, 3).toUpperCase()}-${domainDef.id.slice(0, 3).toUpperCase()}`
+              ),
+              dateWindow: String(t.dateWindow || `${pdNode.startDate}..${pdNode.endDate}`),
+              primaryTrigger: String(t.primaryTrigger || 'PAR / Gate Hit'),
+              lunarContext: String(t.lunarContext || 'Moon Restored'),
+              polarity,
+              eventDescription: String(t.eventDescription || ''),
+            };
+          });
 
-        lastModelUsed = modelUsed;
-        const normalizedTriggers: EventTriggerEntry[] = (data.triggers || []).map((t, idx) => {
-          const dom = VALID_DOMAIN_IDS.has(t.domainId as DomainId)
-            ? (t.domainId as DomainId)
-            : 'career';
-          const rawPol = String(t.polarity || 'Mixed');
-          const polarity: EventTriggerEntry['polarity'] =
-            rawPol === 'Breakthrough' ||
-            rawPol === 'Supportive' ||
-            rawPol === 'Caution' ||
-            rawPol === 'Friction'
-              ? rawPol
-              : 'Mixed';
-
-          return {
-            triggerId:
-              t.triggerId ||
-              `PD${pdNode.index}-${pdNode.pdLord.slice(0, 3).toUpperCase()}-${String(idx + 1).padStart(3, '0')}`,
+          processedMap.set(pdNode.index, {
             pdIndex: pdNode.index,
             pdLord: pdNode.pdLord,
-            domainId: dom,
-            scenarioId: String(t.scenarioId || 'S1.1'),
-            corridorId: String(t.corridorId || `${matchedMd.mdLord.slice(0, 3).toUpperCase()}-${matchedAd.adLord.slice(0, 3).toUpperCase()}`),
-            dateWindow: String(t.dateWindow || `${pdNode.startDate}..${pdNode.endDate}`),
-            primaryTrigger: String(t.primaryTrigger || 'PAR / Gate Hit'),
-            lunarContext: String(t.lunarContext || 'Moon Restored'),
-            polarity,
-            eventDescription: String(t.eventDescription || ''),
-          };
-        });
-
-        processedMap.set(pdNode.index, {
-          pdIndex: pdNode.index,
-          pdLord: pdNode.pdLord,
-          pdSpan: `${pdNode.startDate}..${pdNode.endDate}`,
-          triggerCount: normalizedTriggers.length,
-          pdCapabilitySummary:
-            data.pdCapabilitySummary || `Full natal & transit capability for ${pdNode.pdLord} PD.`,
-        });
-        mergedTriggers.push(...normalizedTriggers);
+            pdSpan: `${pdNode.startDate}..${pdNode.endDate}`,
+            triggerCount: normalizedTriggers.length,
+            pdCapabilitySummary:
+              data.pdCapabilitySummary ||
+              `Full natal & transit capability for ${pdNode.pdLord} PD in ${domainDef.name}.`,
+          });
+          mergedTriggers.push(...normalizedTriggers);
+        }
       }
 
       const pdsProcessed = Array.from(processedMap.values()).sort(
         (a, b) => a.pdIndex - b.pdIndex
       );
 
-      const ledger: PdLedgerArtifact = {
-        layer: 'LAYER_4_5_AD_LEDGER',
+      const savedLedger = savePdDomainLedger(bundle.profile.personId, {
+        layer: 'LAYER_4_5_DOMAIN_LEDGER',
         modelProfile,
         modelUsed: lastModelUsed || modelProfile,
         profileCode: bundle.profile.personId,
         mdLord: matchedMd.mdLord,
         adLord: matchedAd.adLord,
         adSpan: `${matchedAd.startDate}..${matchedAd.endDate}`,
+        domainId: domainDef.id,
+        domainName: domainDef.name,
+        fileName: `${domainDef.id}.json`,
+        bytes: 0,
         generatedAt: new Date().toISOString(),
         pdsProcessed,
         totalTriggers: mergedTriggers.length,
         triggers: mergedTriggers,
-      };
+      });
 
-      savePdLedger(bundle.profile.personId, ledger);
-      res.json({ ledger, pdsRunNow: pdsToRun.length });
+      res.json({ ledger: savedLedger, pdsRunNow: pdsToRun.length });
     } catch (err) {
-      res
-        .status(500)
-        .json({ error: err instanceof Error ? err.message : 'PD Event Ledger generation failed.' });
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Domain Event Ledger generation failed.',
+      });
     }
   });
 
-  // Downstream Runtime Q&A across ALL PDs in an AD Event-Trigger Ledger (Gemini / Anthropic / Private LLM)
+  // Downstream Runtime Q&A reading ONLY the relevant Per-Domain Event Ledger file(s)
   app.post('/api/profiles/:personId/qa', async (req, res) => {
     try {
       const bundle = loadProfileBundle(req.params.personId);
@@ -745,14 +768,31 @@ async function startServer() {
       const adLord = String(body.adLord || 'Saturn');
       const question = String(body.question || '').trim();
       if (!question) {
-        res.status(400).json({ error: 'Enter a question to query the Event-Trigger Ledger.' });
+        res.status(400).json({ error: 'Enter a question to query the Domain Ledger.' });
         return;
       }
 
-      const ledger = readPdLedger(bundle.profile.personId, modelProfile, mdLord, adLord);
-      if (!ledger) {
+      const domainFilter = String(body.domainFilter || 'auto');
+      const targetDomains: DomainId[] =
+        domainFilter !== 'auto' && VALID_DOMAIN_IDS.has(domainFilter as DomainId)
+          ? [domainFilter as DomainId]
+          : inferRelevantDomains(question);
+
+      const loadedLedgers: PdDomainLedgerArtifact[] = [];
+      for (const domId of targetDomains) {
+        const dl = readPdDomainLedger(
+          bundle.profile.personId,
+          modelProfile,
+          mdLord,
+          adLord,
+          domId
+        );
+        if (dl) loadedLedgers.push(dl);
+      }
+
+      if (loadedLedgers.length === 0) {
         res.status(404).json({
-          error: `No ${modelProfile.toUpperCase()} PD Event-Trigger Ledger exists yet for ${mdLord} > ${adLord}. Generate the PD Ledger in Pipeline first.`,
+          error: `No ${modelProfile === 'anthropic' ? 'Anthropic Claude' : 'Gemini'} Domain Ledger file (${targetDomains.map((d) => `${d}.json`).join(', ')}) found for ${mdLord} > ${adLord}. Generate that Domain Ledger in Pipeline first.`,
         });
         return;
       }
@@ -766,31 +806,19 @@ async function startServer() {
           ? body.providerOverride
           : settings.qaProvider;
 
-      const domainFilter = String(body.domainFilter || 'auto');
-      const filteredDomains: DomainId[] =
-        domainFilter !== 'auto' && VALID_DOMAIN_IDS.has(domainFilter as DomainId)
-          ? [domainFilter as DomainId]
-          : inferRelevantDomains(question);
-
-      let filteredTriggers = ledger.triggers.filter((t) =>
-        filteredDomains.includes(t.domainId)
-      );
-      if (filteredTriggers.length === 0) {
-        filteredTriggers = ledger.triggers;
-      }
-      // Cap cleanly for smaller private LLM context windows while preserving chronological multi-PD span
-      if (filteredTriggers.length > 150) {
-        filteredTriggers = filteredTriggers.slice(0, 150);
+      let triggersToScan = loadedLedgers.flatMap((l) => l.triggers);
+      const totalInFiles = triggersToScan.length;
+      if (triggersToScan.length > 160) {
+        triggersToScan = triggersToScan.slice(0, 160);
       }
 
       const built = buildRuntimeQaPrompt({
         question,
         profileCode: bundle.profile.personId,
-        modelProfileLabel: `${modelProfile.toUpperCase()} (${ledger.modelUsed})`,
+        modelProfileLabel: `${modelProfile === 'anthropic' ? 'Anthropic Claude' : 'Gemini'} (${loadedLedgers[0].modelUsed})`,
         adCache,
-        ledger,
-        filteredDomains,
-        filteredTriggers,
+        domainLedgers: loadedLedgers,
+        triggersToScan,
       });
 
       const qaResult = await runQaLlm({
@@ -819,9 +847,11 @@ async function startServer() {
         modelUsed: qaResult.modelUsed,
         providerUsed: providerOverride,
         sourceProfile: modelProfile,
-        matchedDomains: filteredDomains,
-        triggersScannedCount: filteredTriggers.length,
-        totalLedgerTriggers: ledger.totalTriggers,
+        matchedDomains: loadedLedgers.map((l) => l.domainId),
+        ledgerFilesRead: loadedLedgers.map((l) => l.fileName),
+        ledgerBytesRead: loadedLedgers.reduce((acc, l) => acc + l.bytes, 0),
+        triggersScannedCount: triggersToScan.length,
+        totalLedgerTriggers: totalInFiles,
       });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Q&A query failed.' });
@@ -845,6 +875,22 @@ async function startServer() {
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Lifeline server listening on http://localhost:${PORT}`);
   });
+
+  const sandboxPreviewPort = process.env.DEFAULT_APP_PORT
+    ? Number(process.env.DEFAULT_APP_PORT)
+    : null;
+  if (
+    sandboxPreviewPort &&
+    Number.isFinite(sandboxPreviewPort) &&
+    sandboxPreviewPort !== PORT
+  ) {
+    const previewServer = app.listen(sandboxPreviewPort, '0.0.0.0', () => {
+      console.log(`Lifeline sandbox preview proxy listening on port ${sandboxPreviewPort}`);
+    });
+    previewServer.on('error', () => {
+      // Ignore if sandbox preview port is not needed or already managed
+    });
+  }
 }
 
 startServer().catch((err) => {

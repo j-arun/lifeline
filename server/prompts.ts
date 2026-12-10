@@ -4,12 +4,13 @@ import {
   type AgeBracket,
   type AshtakavargaAndBalasArtifact,
   type DashaMasterTreeArtifact,
+  type DomainDefinition,
   type DomainId,
   type EventTriggerEntry,
   type HouseStrengthAndStarsArtifact,
   type MdCacheArtifact,
   type NatalCoreArtifact,
-  type PdLedgerArtifact,
+  type PdDomainLedgerArtifact,
   type PdNode,
   type PromptBlueprintPreview,
   type VargasCatalogArtifact,
@@ -363,6 +364,7 @@ export function buildPdLedgerPrompt(params: {
   mdLord: string;
   adLord: string;
   pdNode: PdNode;
+  domain: DomainDefinition;
   adCache: AdCacheArtifact | null;
   adMacroNoMoonSummary: string;
   pdTransitWithMoon: string;
@@ -375,86 +377,94 @@ export function buildPdLedgerPrompt(params: {
     mdLord,
     adLord,
     pdNode,
+    domain,
     adCache,
     adMacroNoMoonSummary,
     pdTransitWithMoon,
   } = params;
 
-  const compactNatal = buildCompactNatalSlice(natalCore, houseStrength, balas, vargas, FOCUS_VARGAS);
+  const domainVargas = Array.from(new Set(['D1', 'D9', ...domain.vargas, 'D60']));
+  const compactNatal = buildCompactNatalSlice(
+    natalCore,
+    houseStrength,
+    balas,
+    vargas,
+    domainVargas
+  );
   const pdNatalBody = natalCore.bodies.find(
     (b) => b.body.toLowerCase() === pdNode.pdLord.toLowerCase()
   );
 
+  const adDomainScenarios =
+    adCache?.domains.find((d) => d.domainId === domain.id)?.scenarios || [];
+
   const systemInstruction = [
-    `You are the Lifeline Layer-4/5 Pratyantardasha (PD) Event-Trigger Ledger Engine.`,
+    `You are the Lifeline Layer-4/5 Per-Domain Event-Trigger Ledger Engine for [${domain.name.toUpperCase()}] (${domain.id}.json).`,
     `ARCHITECTURAL DESIGN RULES:`,
-    `1. MOON RESTORATION AT PD LEVEL: Multi-year MD/AD layers stripped Moon transits. NOW in this specific ${pdNode.days}-day PD (${pdNode.pdLord}), Moon transits are FULLY RESTORED ([LUNAR], Tara Bala T1–T9, Chandra Bala, Chandrashtama, PAR Moon<->..., and G1/G2/G3 MoonStar & Moon7thAsp Gate hits).`,
-    `2. PD FULL NATAL CAPABILITY (BEYOND WHERE PD SITS): Do NOT restrict ${pdNode.pdLord} only to the house it sits in! Evaluate every house ${pdNode.pdLord} owns (L#/M#), aspects via Drishti, shares via conjunction, anchors via Nakshatra dispositor & G1/G2/G3 gates, and activates across Vargas (D9, D10, D2, D4, D7, D30).`,
-    `3. PRIMARY DATE TRIGGERS & RICH LEDGER COVERAGE: Prioritize PAR exchanges and G1/G2/G3 Gate hits combined with SD transitions, Planetary Ingresses, STA (retrograde/direct stations), and Lunar cycles to emit dated EventTriggerEntry objects across ALL 7 domains & relevant scenarios (emit 20–35 concrete dated event triggers for this PD slice—so across all 9 PDs the AD Ledger builds a rich ~180–250+ trigger dictionary ready for Downstream Q&A!).`,
-    `4. ZERO PII & HONEST GROUNDING: Every dateWindow MUST fall inside or overlap ${pdNode.startDate}..${pdNode.endDate} based on real transit triggers in the slice.`,
+    `1. SINGLE-DOMAIN DEDICATED LEDGER: Generate event triggers STRICTLY for domainId="${domain.id}" (${domain.name}) and its scenarios (${domain.scenarios.map((s) => s.id).join(', ')}) so this standalone JSON ledger file can be consumed directly by downstream Private & Public LLMs.`,
+    `2. MOON RESTORATION AT PD LEVEL: Multi-year MD/AD layers stripped Moon transits. NOW in this ${pdNode.days}-day PD (${pdNode.pdLord}), Moon transits ARE RESTORED ([LUNAR], Tara Bala T1–T9, Chandra Bala, Chandrashtama, PAR Moon<->..., and G1/G2/G3 MoonStar & Moon7thAsp Gate hits).`,
+    `3. PD FULL NATAL CAPABILITY (BEYOND WHERE PD SITS): Evaluate ${pdNode.pdLord} across EVERY house it owns (L#/M#), aspects via Drishti, shares via conjunction, anchors via Nakshatra dispositor & G1/G2/G3 gates, and activates across ${domain.vargas.join(', ')}.`,
+    `4. PRIMARY DATE TRIGGERS & COMPREHENSIVE DOMAIN DENSITY: Prioritize PAR exchanges and G1/G2/G3 Gate hits combined with SD transitions, Planetary Ingresses, STA stations, and Chandra Bala shifts to emit 15–30 concrete dated EventTriggerEntry objects covering ALL scenarios in ${domain.id} (${domain.scenarios.map((s) => s.id).join(', ')}) across this PD.`,
+    `5. ZERO PII & HONEST GROUNDING: Every dateWindow MUST fall inside or overlap ${pdNode.startDate}..${pdNode.endDate} based on real triggers in the transit slice.`,
   ].join('\n');
 
-  const adContextText = adCache
-    ? JSON.stringify(
-        {
-          adChamber: adCache.adChamber,
-          macroTransitHighlights: adCache.macroTransitHighlights,
-          domains: adCache.domains,
-        },
-        null,
-        2
-      )
-    : `{{LAYER_3_AD_CACHE_FOR_${mdLord.toUpperCase()}_${adLord.toUpperCase()}}}`;
-
   const userPrompt = [
-    `### TASK: GENERATE LAYER-4/5 EVENT-TRIGGER LEDGER SLICE FOR PD #${pdNode.index}`,
+    `### TASK: GENERATE DOMAIN LEDGER SLICE FOR "${domain.id}.json" — PD #${pdNode.index}`,
     `Dasha Slice: ${mdLord} MD > ${adLord} AD > ${pdNode.pdLord} PD`,
     `PD Date Window: ${pdNode.startDate}..${pdNode.endDate} (${pdNode.days} days)`,
+    `Target Domain: ${domain.name} (${domain.id}) | Relevant Houses: ${domain.houses.join(', ')} | Vargas: ${domain.vargas.join(', ')} | Karakas: ${domain.karakas.join(', ')}`,
+    ``,
+    `### ALL SCENARIOS INSIDE THIS DOMAIN (COVER EVERY APPLICABLE SCENARIO)`,
+    domain.scenarios.map((s) => `- ${s.id} (${s.label}): ${s.description}`).join('\n'),
     ``,
     `### PD LORD FULL NATAL CAPABILITY SNAPSHOT`,
     pdNatalBody
       ? `${pdNatalBody.body}: Sits in ${pdNatalBody.sign} (${pdNatalBody.housesLabel}, ${pdNatalBody.nakshatra} P${pdNatalBody.pada}) | Owns:${pdNatalBody.owns.join(',') || '-'} | AspectsL:${pdNatalBody.aspectsL.join(',') || '-'} | Conjunct:${pdNatalBody.conjunct.join(',') || '-'} | AspectedBy:${pdNatalBody.aspectedBy.join(',') || '-'} | Dignity:${pdNatalBody.dignity}`
       : `${pdNode.pdLord} placement from Layer 1B`,
     ``,
-    `### FULL 7-DOMAIN & 27-SCENARIO IDS`,
-    LIFELINE_DOMAINS.map(
-      (d) => `${d.id}: ${d.scenarios.map((s) => `${s.id}(${s.label})`).join(', ')}`
-    ).join('\n'),
+    `### LAYER-3 AD CONTEXT FOR ${domain.id.toUpperCase()}`,
+    JSON.stringify(
+      {
+        adChamber: adCache?.adChamber || `{{ADCHAMBER_${mdLord}_${adLord}}}`,
+        macroTransitHighlights: adCache?.macroTransitHighlights || [],
+        domainScenarios:
+          adDomainScenarios.length > 0
+            ? adDomainScenarios
+            : `{{AD_CACHE_SCENARIOS_FOR_${domain.id.toUpperCase()}}}`,
+      },
+      null,
+      2
+    ),
     ``,
-    `### NATAL BLUEPRINT SLICE`,
+    `### NATAL BLUEPRINT SLICE (DOMAIN VARGAS: ${domainVargas.join(', ')})`,
     compactNatal,
-    ``,
-    `### LAYER-3 AD CACHE & CORRIDORS`,
-    adContextText,
     ``,
     `### AD MACRO TRANSITS (NO MOON — CONTEXT FOR SLOW PLANETS & DOUBLE TRANSIT)`,
     adMacroNoMoonSummary || 'Use slow planets inside PD slice below.',
     ``,
     `### PD MICRO TRANSIT SLICE (WITH FULL MOON, PAR, G1-G3 GATES & TRIGGER WINDOWS)`,
-    pdTransitWithMoon.slice(0, 65000),
+    pdTransitWithMoon.slice(0, 62000),
     ``,
-    `### REQUIRED JSON OUTPUT FORMAT`,
+    `### REQUIRED JSON OUTPUT FORMAT (FOR ${domain.id}.json)`,
     JSON.stringify(
       {
         pdIndex: pdNode.index,
         pdLord: pdNode.pdLord,
         pdSpan: `${pdNode.startDate}..${pdNode.endDate}`,
-        pdCapabilitySummary:
-          '2-3 sentences summarizing where PD lord sits + all houses it owns/aspects/unlocks across Vargas.',
+        pdCapabilitySummary: `2-3 sentences summarizing ${pdNode.pdLord}'s full natal & Varga capability for ${domain.name}.`,
         triggers: [
           {
-            triggerId: `PD${pdNode.index}-${pdNode.pdLord.slice(0, 3).toUpperCase()}-001`,
+            triggerId: `PD${pdNode.index}-${domain.id.slice(0, 3).toUpperCase()}-001`,
             pdIndex: pdNode.index,
             pdLord: pdNode.pdLord,
-            domainId: 'career',
-            scenarioId: 'S1.1',
-            corridorId: 'VEN-SAT-CAR-S1.1',
+            domainId: domain.id,
+            scenarioId: domain.scenarios[0]?.id || 'S1.1',
+            corridorId: `${mdLord.slice(0, 3).toUpperCase()}-${adLord.slice(0, 3).toUpperCase()}-${domain.id.slice(0, 3).toUpperCase()}`,
             dateWindow: `${pdNode.startDate}..${pdNode.endDate}`,
             primaryTrigger: 'GATE_G2 + PAR Moon<->Jupiter',
             lunarContext: 'Sampat T2 | CB:Fav',
             polarity: 'Supportive | Breakthrough | Mixed | Caution | Friction',
-            eventDescription:
-              'Concrete 2-line event trigger explaining what fires for this domain/scenario in this exact date window.',
+            eventDescription: `Concrete 2-line event trigger strictly for ${domain.name} (${domain.scenarios[0]?.id}) in this date window.`,
           },
         ],
       },
@@ -477,8 +487,8 @@ export function buildPdLedgerPrompt(params: {
             triggerId: 'string',
             pdIndex: pdNode.index,
             pdLord: pdNode.pdLord,
-            domainId: 'career | finance | relationships | family | property_legal | education_growth | health',
-            scenarioId: 'S1.1..S7.4',
+            domainId: domain.id,
+            scenarioId: domain.scenarios.map((s) => s.id).join(' | '),
             corridorId: 'string',
             dateWindow: 'YYYY-MM-DD..YYYY-MM-DD',
             primaryTrigger: 'PAR / Gate G1-G3 / Ingress / STA / SD',
@@ -497,28 +507,48 @@ export function buildPdLedgerPrompt(params: {
 export function inferRelevantDomains(question: string): DomainId[] {
   const q = question.toLowerCase();
   const matched: DomainId[] = [];
-  if (/(job|career|resign|laid|layoff|promot|boss|work|business|company|interview|offer|retire)/.test(q)) {
+  if (
+    /\b(job|career|resign\w*|laid|layoff|promot\w*|boss|work\w*|business|company|interview\w*|offer\w*|retire\w*|office)\b/.test(
+      q
+    )
+  ) {
     matched.push('career');
   }
-  if (/(money|salary|wealth|finance|debt|loan|invest|stock|profit|loss|income|bonus)/.test(q)) {
+  if (
+    /\b(money|salary|wealth|finance|financial|debt|loan\w*|invest\w*|stock\w*|profit\w*|loss\w*|income|bonus|cash)\b/.test(
+      q
+    )
+  ) {
     matched.push('finance');
   }
-  if (/(marri|spouse|wife|husband|partner|love|affair|divorce|separat|relationship|wedding)/.test(q)) {
+  if (
+    /\b(marri\w*|spouse|wife|husband|partner\w*|love|romance|romantic|affair\w*|divorce\w*|separat\w*|relationship\w*|wedding|dating)\b/.test(
+      q
+    )
+  ) {
     matched.push('relationships');
   }
-  if (/(family|parent|mother|father|child|son|daughter|baby|home|sibling)/.test(q)) {
+  if (/\b(family|parent\w*|mother|father|child\w*|son|daughter|baby|home|sibling\w*)\b/.test(q)) {
     matched.push('family');
   }
-  if (/(house|property|land|flat|car|vehicle|court|legal|case|lawsuit|dispute|accident)/.test(q)) {
+  if (
+    /\b(house|property|land|flat|car|vehicle\w*|court|legal|case|lawsuit\w*|dispute\w*|accident\w*)\b/.test(
+      q
+    )
+  ) {
     matched.push('property_legal');
   }
-  if (/(study|exam|degree|college|visa|abroad|foreign|travel|relocat|mentor|spirit)/.test(q)) {
+  if (
+    /\b(study|stud\w*|exam\w*|degree|college|visa|abroad|foreign|travel\w*|relocat\w*|mentor\w*|spirit\w*)\b/.test(
+      q
+    )
+  ) {
     matched.push('education_growth');
   }
-  if (/(health|sick|ill|hospital|surgery|stress|sleep|mental|disease|recover)/.test(q)) {
+  if (/\b(health|sick\w*|ill|illness|hospital\w*|surgery|stress\w*|sleep|mental|disease\w*|recover\w*)\b/.test(q)) {
     matched.push('health');
   }
-  return matched.length > 0 ? matched : ['career', 'finance', 'relationships'];
+  return matched.length > 0 ? matched : ['career'];
 }
 
 export function buildRuntimeQaPrompt(params: {
@@ -526,25 +556,33 @@ export function buildRuntimeQaPrompt(params: {
   profileCode: string;
   modelProfileLabel: string;
   adCache: AdCacheArtifact | null;
-  ledger: PdLedgerArtifact;
-  filteredDomains: DomainId[];
-  filteredTriggers: EventTriggerEntry[];
+  domainLedgers: PdDomainLedgerArtifact[];
+  triggersToScan: EventTriggerEntry[];
 }): { systemInstruction: string; userPrompt: string; outputSchemaJson: string } {
-  const { question, profileCode, modelProfileLabel, adCache, ledger, filteredDomains, filteredTriggers } =
-    params;
+  const {
+    question,
+    profileCode,
+    modelProfileLabel,
+    adCache,
+    domainLedgers,
+    triggersToScan,
+  } = params;
+
+  const firstLedger = domainLedgers[0];
+  const domainIds = domainLedgers.map((l) => l.domainId);
+  const fileNames = domainLedgers.map((l) => l.fileName);
 
   const systemInstruction = [
-    `You are the Lifeline Downstream Runtime Q&A Decision Engine (compatible with both Public and Private LLMs).`,
+    `You are the Lifeline Downstream Runtime Q&A Engine (optimized for small Private LLMs and Public LLMs alike).`,
     `STRICT GROUNDING RULES:`,
-    `1. LEDGER-GROUNDED TRUTH: Base your answer ONLY on the AD Cache & All-PD Event-Trigger Ledger supplied below—never hallucinate unlisted planetary transits or fake dates.`,
-    `2. MULTI-PD CONTINUITY ACROSS THE ENTIRE AD: Notice that the ledger spans ALL PDs inside ${ledger.mdLord} MD > ${ledger.adLord} AD (${ledger.adSpan}). If the user asks about a past setback in one PD and when recovery happens (e.g., "I resigned my job in this PD/AD—when will I get my job back?"), scan EVERY upcoming PD slice in the AD for supporting/breakthrough triggers in that Domain/Scenario.`,
-    `3. HONEST INFEASIBILITY CHECK: If the AD Cache scenarios and ALL PD event triggers in the ledger do NOT support the user's desired outcome within this AD window, state clearly and compassionately that this AD does NOT show a supporting trigger window (instead of inventing false hope).`,
-    `4. SCENARIO-AWARE CLARITY: If the user's marital/employment situation isn't specified, distinguish the relevant Scenario IDs cleanly (e.g., S1.1 Restart vs. S1.2 Switch, or S3.2 Seeking vs. S3.4 Shadow).`,
-    `5. CITE EXACT EVIDENCE: Return valid JSON with verdict, confidence, matchedDomainIds, keyWindows (citing exact PD, dateWindow, primaryTrigger, corridorId), and concise rationale.`,
+    `1. PER-DOMAIN LEDGER ARCHITECTURE: To keep context crisp and accurate, you are reading ONLY the target domain ledger file(s): ${fileNames.join(', ')}. Never hallucinate dates outside these triggers.`,
+    `2. MULTI-PD CONTINUITY ACROSS THE ENTIRE AD: The domain ledger spans ALL PDs inside ${firstLedger?.mdLord || 'MD'} MD > ${firstLedger?.adLord || 'AD'} AD (${firstLedger?.adSpan || ''}). If the user describes an event in one PD (e.g., "I resigned my job—when will I get a new job back?"), scan EVERY PD in this domain ledger for recovery windows.`,
+    `3. HONEST INFEASIBILITY CHECK: If the domain ledger and AD scenarios do NOT support the user's desired outcome inside this AD window, state honestly and clearly that this AD does not show a supporting window.`,
+    `4. SCENARIO-AWARE CLARITY: Distinguish matching Scenario IDs clearly when personal status is unspecified.`,
   ].join('\n');
 
   const matchingScenarios = (adCache?.domains || [])
-    .filter((d) => filteredDomains.includes(d.domainId))
+    .filter((d) => domainIds.includes(d.domainId))
     .map((d) => ({
       domainId: d.domainId,
       scenarios: d.scenarios,
@@ -554,12 +592,15 @@ export function buildRuntimeQaPrompt(params: {
     `### USER QUESTION`,
     `"${question}"`,
     ``,
-    `### ACTIVE PROFILE & CACHE SOURCE`,
+    `### ACTIVE PROFILE & DOMAIN LEDGER FILES READ`,
     `Profile: ${profileCode} | Source Cache Profile: ${modelProfileLabel}`,
-    `Active AD Window Covered: ${ledger.mdLord} MD > ${ledger.adLord} AD (${ledger.adSpan})`,
-    `PDs Covered Across AD: ${ledger.pdsProcessed.map((p) => `#${p.pdIndex} ${p.pdLord} (${p.pdSpan})`).join(' | ')}`,
+    `Ledger Files Read: ${fileNames.join(', ')}`,
+    `Active AD Window: ${firstLedger?.mdLord || ''} MD > ${firstLedger?.adLord || ''} AD (${firstLedger?.adSpan || ''})`,
+    `PDs Covered in Ledger: ${(firstLedger?.pdsProcessed || [])
+      .map((p) => `#${p.pdIndex} ${p.pdLord} (${p.pdSpan})`)
+      .join(' | ')}`,
     ``,
-    `### AD CHAMBER & MATCHING SCENARIO PROMISES`,
+    `### AD CHAMBER & DOMAIN SCENARIO PROMISES`,
     JSON.stringify(
       {
         adChamber: adCache?.adChamber || null,
@@ -570,8 +611,8 @@ export function buildRuntimeQaPrompt(params: {
       2
     ),
     ``,
-    `### ALL-PD EVENT-TRIGGER LEDGER SLICE (${filteredTriggers.length} MATCHED TRIGGERS OUT OF ${ledger.totalTriggers} TOTAL)`,
-    JSON.stringify(filteredTriggers, null, 2),
+    `### PER-DOMAIN EVENT-TRIGGER LEDGER (${triggersToScan.length} TRIGGERS IN ${fileNames.join(' + ')})`,
+    JSON.stringify(triggersToScan, null, 2),
     ``,
     `### REQUIRED JSON RESPONSE SCHEMA`,
     JSON.stringify(
@@ -579,7 +620,7 @@ export function buildRuntimeQaPrompt(params: {
         verdictSummary:
           'Direct 2-3 sentence answer stating clear timeline windows or honest non-support.',
         supportedInAd: true,
-        matchedDomainIds: filteredDomains,
+        matchedDomainIds: domainIds,
         matchedScenarioIds: ['S1.1'],
         recommendedWindows: [
           {
@@ -605,7 +646,7 @@ export function buildRuntimeQaPrompt(params: {
       {
         verdictSummary: 'string',
         supportedInAd: 'boolean',
-        matchedDomainIds: ['career'],
+        matchedDomainIds: domainIds,
         matchedScenarioIds: ['S1.1'],
         recommendedWindows: [
           {
@@ -679,6 +720,7 @@ export function buildAllPromptBlueprints(params: {
       '{{AD_MACRO_TRANSITS_NO_MOON_STREAM — Moon [LUNAR], PAR Moon<->..., MoonSit & MoonStar stripped to fit multi-year AD cleanly}}',
   });
 
+  const sampleDomain = LIFELINE_DOMAINS[0];
   const pdBuilt = buildPdLedgerPrompt({
     natalCore,
     houseStrength,
@@ -687,20 +729,25 @@ export function buildAllPromptBlueprints(params: {
     mdLord: targetMd?.mdLord || mdLord,
     adLord: targetAd?.adLord || adLord,
     pdNode: targetPd,
+    domain: sampleDomain,
     adCache: null,
     adMacroNoMoonSummary: '{{AD_MACRO_TRANSITS_NO_MOON_HIGHLIGHTS}}',
     pdTransitWithMoon:
       '{{PD_MICRO_TRANSIT_SLICE_WITH_FULL_MOON — [LUNAR], PAR Moon<->..., ADCHAMBER + G1/G2/G3 Gates, [TRIGGER WINDOWS], SD transitions}}',
   });
 
-  const sampleLedger: PdLedgerArtifact = {
-    layer: 'LAYER_4_5_AD_LEDGER',
+  const sampleDomainLedger: PdDomainLedgerArtifact = {
+    layer: 'LAYER_4_5_DOMAIN_LEDGER',
     modelProfile: 'gemini',
     modelUsed: 'gemini-4-hydrogen',
     profileCode: natalCore.profileCode,
     mdLord: targetMd?.mdLord || mdLord,
     adLord: targetAd?.adLord || adLord,
     adSpan: `${targetAd?.startDate || ''}..${targetAd?.endDate || ''}`,
+    domainId: 'career',
+    domainName: 'Career & Authority',
+    fileName: 'career.json',
+    bytes: 18400,
     generatedAt: new Date().toISOString(),
     pdsProcessed: (targetAd?.pds || []).map((p) => ({
       pdIndex: p.index,
@@ -709,10 +756,10 @@ export function buildAllPromptBlueprints(params: {
       triggerCount: 25,
       pdCapabilitySummary: `Natal capability & Gates for ${p.pdLord}`,
     })),
-    totalTriggers: 225,
+    totalTriggers: 150,
     triggers: [
       {
-        triggerId: 'PD2-MER-001',
+        triggerId: 'PD2-CAR-001',
         pdIndex: 2,
         pdLord: targetPd.pdLord,
         domainId: 'career',
@@ -723,7 +770,7 @@ export function buildAllPromptBlueprints(params: {
         lunarContext: 'Sampat T2 | CB:Fav',
         polarity: 'Breakthrough',
         eventDescription:
-          '{{REAL_ALL_9_PD_EVENT_TRIGGERS_INJECTED_FROM_CACHES_<PROFILE>_LEDGER_JSON}}',
+          '{{READS_STANDALONE_CAREER_JSON_LEDGER_FILE_NOT_A_GIANT_7_DOMAIN_BLOB}}',
       },
     ],
   };
@@ -732,11 +779,10 @@ export function buildAllPromptBlueprints(params: {
     question:
       'I resigned from my job during this PD/AD. What is the timeline when I will get a new job back, or does this AD not support it?',
     profileCode: natalCore.profileCode,
-    modelProfileLabel: 'Gemini / Anthropic Dual Cache',
+    modelProfileLabel: 'Logged-In Session Profile (Gemini or Anthropic Claude)',
     adCache: null,
-    ledger: sampleLedger,
-    filteredDomains: ['career', 'finance'],
-    filteredTriggers: sampleLedger.triggers,
+    domainLedgers: [sampleDomainLedger],
+    triggersToScan: sampleDomainLedger.triggers,
   });
 
   const totalScenarios = LIFELINE_DOMAINS.reduce((acc, d) => acc + d.scenarios.length, 0);
@@ -783,10 +829,10 @@ export function buildAllPromptBlueprints(params: {
     },
     {
       layer: 'PD',
-      title: '03. Pratyantardasha (PD) Event-Trigger Ledger Prompt',
-      subtitle: 'Iterates every PD across the AD with restored Moon transits + full PD natal capability.',
-      transitPolicy: 'FULL MOON RESTORED — PAR + G1–G3 Gates + Ingress/STA across all 9 PDs',
-      targetWindowLabel: `${targetMd?.mdLord || mdLord} > ${targetAd?.adLord || adLord} > ${targetPd.pdLord} (${targetPd.startDate}..${targetPd.endDate})`,
+      title: '03. Per-Domain PD Event Ledger Prompt',
+      subtitle: 'Builds 7 standalone domain ledger files (career.json, relationships.json, etc.) across all PDs.',
+      transitPolicy: 'FULL MOON RESTORED — Per-Domain Output (e.g., career.json) Across PDs',
+      targetWindowLabel: `${sampleDomain.id}.json (${targetMd?.mdLord || mdLord} > ${targetAd?.adLord || adLord} > ${targetPd.pdLord})`,
       systemInstruction: pdBuilt.systemInstruction,
       userPrompt: pdBuilt.userPrompt,
       outputSchemaJson: pdBuilt.outputSchemaJson,
@@ -795,9 +841,9 @@ export function buildAllPromptBlueprints(params: {
     {
       layer: 'QA',
       title: '04. Downstream Runtime Q&A Prompt',
-      subtitle: 'Scans the entire all-9-PD AD Ledger by Domain & Scenario for Public or Private LLMs.',
-      transitPolicy: 'LEDGER-GROUNDED Q&A — Scans All PDs in AD or Reports Non-Support',
-      targetWindowLabel: `AD Ledger Q&A (${targetMd?.mdLord || mdLord} > ${targetAd?.adLord || adLord})`,
+      subtitle: 'Reads ONLY the matched domain ledger JSON file so Private & Public LLMs reason cleanly.',
+      transitPolicy: 'SINGLE-DOMAIN LEDGER Q&A — Small Focused JSON Read Across All PDs',
+      targetWindowLabel: `AD Domain Ledger Q&A (${targetMd?.mdLord || mdLord} > ${targetAd?.adLord || adLord})`,
       systemInstruction: qaBuilt.systemInstruction,
       userPrompt: qaBuilt.userPrompt,
       outputSchemaJson: qaBuilt.outputSchemaJson,
