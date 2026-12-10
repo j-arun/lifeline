@@ -106,6 +106,7 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
   const [fallbackModalOpen, setFallbackModalOpen] = useState(false);
   const [fallbackLayer, setFallbackLayer] = useState<'MD' | 'AD' | 'PD'>('MD');
   const [fallbackDomainId, setFallbackDomainId] = useState<DomainId>('career');
+  const [fallbackPdScope, setFallbackPdScope] = useState<'single' | 'all'>('single');
   const [fallbackPdIndex, setFallbackPdIndex] = useState<number>(defaultAd?.pds[0]?.index || 1);
   const [fallbackLoadingPrompt, setFallbackLoadingPrompt] = useState(false);
   const [fallbackPromptText, setFallbackPromptText] = useState('');
@@ -275,7 +276,9 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
     (fallbackLayer === 'MD' && Boolean(currentMdCache)) ||
     (fallbackLayer === 'AD' && Boolean(currentAdCache)) ||
     (fallbackLayer === 'PD' &&
-      isSinglePdLockedInDomain(fallbackDomainId, fallbackPdIndex));
+      (fallbackPdScope === 'all'
+        ? isDomainLocked(fallbackDomainId)
+        : isSinglePdLockedInDomain(fallbackDomainId, fallbackPdIndex)));
 
   // Silent background non-moon + full-moon transit ensure whenever AD selection changes
   useEffect(() => {
@@ -534,6 +537,7 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
     const targetPdIdx = selectedPdIndex || selectedAdObj?.pds[0]?.index || 1;
     setFallbackLayer(layer);
     setFallbackDomainId(dom);
+    setFallbackPdScope('single');
     setFallbackPdIndex(targetPdIdx);
     setFallbackPastedOutput('');
     setFallbackError(null);
@@ -566,7 +570,7 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
             ageFrom: fallbackLayer === 'MD' ? Number(mdAgeFrom) : Number(adAgeFrom),
             ageTo: fallbackLayer === 'MD' ? Number(mdAgeTo) : Number(adAgeTo),
             domainId: fallbackDomainId,
-            pdScope: 'single',
+            pdScope: fallbackLayer === 'PD' ? fallbackPdScope : undefined,
             pdIndex: fallbackPdIndex,
             rawOutput: fallbackPastedOutput,
             externalSourceLabel: fallbackSourceLabel,
@@ -2336,44 +2340,13 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
             </div>
 
             <div className="p-6 space-y-6">
-              {/* PD-by-PD Domain Selector when inside PD Layer Fallback */}
+              {/* PD-by-PD or Full-Domain Multi-PD Selector inside Consolidated Fallback Modal */}
               {fallbackLayer === 'PD' && (
                 <div className="space-y-3 rounded-md border border-[#E5DFD3] bg-[#F3EFE6]/55 p-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div className="space-y-1">
                       <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-                        Target PD Slice (PD by PD · Moon Included)
-                      </label>
-                      <select
-                        value={fallbackPdIndex}
-                        onChange={(e) => {
-                          const nextIdx = Number(e.target.value);
-                          setFallbackPdIndex(nextIdx);
-                          setFallbackVerification(null);
-                          fetchFallbackPrompt({
-                            layer: 'PD',
-                            domainId: fallbackDomainId,
-                            pdScope: 'single',
-                            pdIndex: nextIdx,
-                          });
-                        }}
-                        className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1.5 text-xs font-medium text-[#1C1917]"
-                      >
-                        {(selectedAdObj?.pds || []).map((p) => {
-                          const pdLocked = isSinglePdLockedInDomain(fallbackDomainId, p.index);
-                          return (
-                            <option key={p.index} value={p.index} disabled={pdLocked}>
-                              PD #{p.index}: {p.pdLord} ({p.startDate}..{p.endDate})
-                              {pdLocked ? ' — Locked ✓' : ''}
-                            </option>
-                          );
-                        })}
-                      </select>
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-                        Domain Event Ledger (Appends to 1 File / Domain)
+                        Domain Event Ledger
                       </label>
                       <select
                         value={fallbackDomainId}
@@ -2384,32 +2357,103 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                           fetchFallbackPrompt({
                             layer: 'PD',
                             domainId: nextDom,
-                            pdScope: 'single',
+                            pdScope: fallbackPdScope,
                             pdIndex: fallbackPdIndex,
                           });
                         }}
                         className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1.5 text-xs font-medium text-[#1C1917]"
                       >
                         {LIFELINE_DOMAINS.map((d) => {
-                          const locked = isSinglePdLockedInDomain(d.id, fallbackPdIndex);
+                          const locked =
+                            fallbackPdScope === 'all'
+                              ? isDomainLocked(d.id)
+                              : isSinglePdLockedInDomain(d.id, fallbackPdIndex);
                           return (
                             <option key={d.id} value={d.id} disabled={locked}>
                               {d.id}.json — {d.shortLabel}
-                              {locked ? ` (PD #${fallbackPdIndex} Locked ✓)` : ''}
+                              {locked
+                                ? fallbackPdScope === 'all'
+                                  ? ' (All PDs Locked ✓)'
+                                  : ` (PD #${fallbackPdIndex} Locked ✓)`
+                                : ''}
                             </option>
                           );
                         })}
                       </select>
                     </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                        Consolidated Scope
+                      </label>
+                      <select
+                        value={fallbackPdScope}
+                        onChange={(e) => {
+                          const nextScope = e.target.value as 'single' | 'all';
+                          setFallbackPdScope(nextScope);
+                          setFallbackVerification(null);
+                          fetchFallbackPrompt({
+                            layer: 'PD',
+                            domainId: fallbackDomainId,
+                            pdScope: nextScope,
+                            pdIndex: fallbackPdIndex,
+                          });
+                        }}
+                        className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1.5 text-xs font-medium text-[#1C1917]"
+                      >
+                        <option value="single">Single PD Slice (PD by PD)</option>
+                        <option value="all">
+                          All Overlapping PDs ({expectedPdIndicesForAd.length}) for This Domain
+                        </option>
+                      </select>
+                    </div>
+
+                    {fallbackPdScope === 'single' && (
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                          Target PD Slice (Moon Included)
+                        </label>
+                        <select
+                          value={fallbackPdIndex}
+                          onChange={(e) => {
+                            const nextIdx = Number(e.target.value);
+                            setFallbackPdIndex(nextIdx);
+                            setFallbackVerification(null);
+                            fetchFallbackPrompt({
+                              layer: 'PD',
+                              domainId: fallbackDomainId,
+                              pdScope: fallbackPdScope,
+                              pdIndex: nextIdx,
+                            });
+                          }}
+                          className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1.5 text-xs font-medium text-[#1C1917]"
+                        >
+                          {(selectedAdObj?.pds || []).map((p) => {
+                            const pdLocked = isSinglePdLockedInDomain(fallbackDomainId, p.index);
+                            return (
+                              <option key={p.index} value={p.index} disabled={pdLocked}>
+                                PD #{p.index}: {p.pdLord} ({p.startDate}..{p.endDate})
+                                {pdLocked ? ' — Locked ✓' : ''}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
+                    )}
                   </div>
 
-                  {/* Quick 7-Domain Progress Stepper for the Selected PD */}
+                  {/* Quick 7-Domain Progress Stepper */}
                   <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px] font-mono">
                     <span className="text-[#57534E] mr-1">
-                      PD #{fallbackPdIndex} across 7 Ledgers:
+                      {fallbackPdScope === 'all'
+                        ? `All PDs across 7 Ledgers:`
+                        : `PD #${fallbackPdIndex} across 7 Ledgers:`}
                     </span>
                     {LIFELINE_DOMAINS.map((d) => {
-                      const done = isSinglePdLockedInDomain(d.id, fallbackPdIndex);
+                      const done =
+                        fallbackPdScope === 'all'
+                          ? isDomainLocked(d.id)
+                          : isSinglePdLockedInDomain(d.id, fallbackPdIndex);
                       const isCurrent = d.id === fallbackDomainId;
                       return (
                         <button
@@ -2422,7 +2466,7 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                             fetchFallbackPrompt({
                               layer: 'PD',
                               domainId: d.id,
-                              pdScope: 'single',
+                              pdScope: fallbackPdScope,
                               pdIndex: fallbackPdIndex,
                             });
                           }}
