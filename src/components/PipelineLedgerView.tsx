@@ -4,8 +4,10 @@ import {
   Check,
   Columns2,
   Database,
+  Eye,
   FileText,
   Globe,
+  Lock,
   Play,
   Sparkles,
 } from 'lucide-react';
@@ -17,6 +19,7 @@ import {
   type MdCacheArtifact,
   type ModelProfileId,
   type PdDomainLedgerArtifact,
+  type PromptBlueprintPreview,
   type TransitBundleMetadata,
 } from '../shared/lifeline';
 import type { LoadedProfileBundle } from './NatalAtlasView';
@@ -53,26 +56,30 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
 
   const [compareMode, setCompareMode] = useState(false);
 
-  const [mdLord, setMdLord] = useState(defaultMd?.mdLord || 'Venus');
-  const [adLord, setAdLord] = useState(defaultAd?.adLord || 'Saturn');
+  const [mdLord, setMdLord] = useState(defaultMd?.mdLord || bundle.dashaMasterTree.mahadashas[0]?.mdLord || 'Venus');
+  const [adLord, setAdLord] = useState(defaultAd?.adLord || defaultMd?.ads[0]?.adLord || 'Saturn');
 
-  // Age brackets live inside MD & AD Cache generation (not onboarding)
+  // Age brackets + prompts live inside MD & AD Cache generation
   const [mdAgeFrom, setMdAgeFrom] = useState('42');
   const [mdAgeTo, setMdAgeTo] = useState('62');
+  const [mdCustomPrompt, setMdCustomPrompt] = useState('');
+
   const [adAgeFrom, setAdAgeFrom] = useState('48');
   const [adAgeTo, setAdAgeTo] = useState('52');
-  const [includeNoMoonInMd, setIncludeNoMoonInMd] = useState(false);
-  const [includeNoMoonInAd, setIncludeNoMoonInAd] = useState(true);
+  const [adCustomPrompt, setAdCustomPrompt] = useState('');
+  const [showAdPromptPreview, setShowAdPromptPreview] = useState(false);
+  const [adPromptPreview, setAdPromptPreview] = useState<PromptBlueprintPreview | null>(null);
+  const [loadingAdPromptPreview, setLoadingAdPromptPreview] = useState(false);
 
-  // Transit ingestion state
+  // Transit ingestion state (Moon is ALWAYS excluded)
   const [transitMode, setTransitMode] = useState<'sample' | 'rest' | 'raw'>('sample');
   const [transitFromDate, setTransitFromDate] = useState(defaultAd?.startDate || '2026-06-01');
   const [transitToDate, setTransitToDate] = useState(defaultAd?.endDate || '2027-08-31');
   const [rawTransitText, setRawTransitText] = useState('');
 
-  // PD ledger execution scope
+  // PD Cache -> 7 Event Ledgers execution scope
   const [pdScope, setPdScope] = useState<'all' | 'single'>('all');
-  const [selectedPdIndex, setSelectedPdIndex] = useState<number>(2);
+  const [selectedPdIndex, setSelectedPdIndex] = useState<number>(defaultAd?.pds[0]?.index || 1);
   const [activeDomainId, setActiveDomainId] = useState<DomainId>('career');
 
   // Server cache snapshot
@@ -83,8 +90,8 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Explorer state
-  const [explorerTab, setExplorerTab] = useState<'ledger' | 'md' | 'ad'>('ledger');
+  // Separate Ledgers Explorer: MD Cache Ledger | AD Cache Ledger | PD Event Ledgers
+  const [ledgerViewTab, setLedgerViewTab] = useState<'md' | 'ad' | 'pd'>('md');
   const [filterPd, setFilterPd] = useState<string>('all');
   const [filterPolarity, setFilterPolarity] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -124,24 +131,30 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
   const geminiBucket = caches?.gemini;
   const anthropicBucket = caches?.anthropic;
 
-  const findMd = (b: ProfileCachesSnapshot['gemini'] | undefined) =>
-    b?.mdCaches.find((m) => m.mdLord.toLowerCase() === mdLord.toLowerCase()) || null;
-  const findAd = (b: ProfileCachesSnapshot['gemini'] | undefined) =>
-    b?.adCaches.find(
-      (a) =>
-        a.mdLord.toLowerCase() === mdLord.toLowerCase() &&
-        a.adLord.toLowerCase() === adLord.toLowerCase()
-    ) || null;
-  const findDomainLedger = (
-    b: ProfileCachesSnapshot['gemini'] | undefined,
-    domId: DomainId
-  ): PdDomainLedgerArtifact | null =>
-    b?.domainLedgers.find(
-      (l) =>
-        l.mdLord.toLowerCase() === mdLord.toLowerCase() &&
-        l.adLord.toLowerCase() === adLord.toLowerCase() &&
-        l.domainId === domId
-    ) || null;
+  const findMd = useCallback(
+    (b: ProfileCachesSnapshot['gemini'] | undefined, targetMd = mdLord) =>
+      b?.mdCaches.find((m) => m.mdLord.toLowerCase() === targetMd.toLowerCase()) || null,
+    [mdLord]
+  );
+  const findAd = useCallback(
+    (b: ProfileCachesSnapshot['gemini'] | undefined, targetMd = mdLord, targetAd = adLord) =>
+      b?.adCaches.find(
+        (a) =>
+          a.mdLord.toLowerCase() === targetMd.toLowerCase() &&
+          a.adLord.toLowerCase() === targetAd.toLowerCase()
+      ) || null,
+    [mdLord, adLord]
+  );
+  const findDomainLedger = useCallback(
+    (b: ProfileCachesSnapshot['gemini'] | undefined, domId: DomainId): PdDomainLedgerArtifact | null =>
+      b?.domainLedgers.find(
+        (l) =>
+          l.mdLord.toLowerCase() === mdLord.toLowerCase() &&
+          l.adLord.toLowerCase() === adLord.toLowerCase() &&
+          l.domainId === domId
+      ) || null,
+    [mdLord, adLord]
+  );
 
   const currentMdCache = findMd(activeBucket);
   const currentAdCache = findAd(activeBucket);
@@ -149,13 +162,70 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
 
   const adDomainLedgerCount = useMemo(() => {
     return LIFELINE_DOMAINS.filter((d) => Boolean(findDomainLedger(activeBucket, d.id))).length;
-  }, [activeBucket, mdLord, adLord]);
+  }, [activeBucket, findDomainLedger]);
 
   const adKey = `${mdLord.toLowerCase().replace(/[^a-z0-9]/g, '')}_${adLord
     .toLowerCase()
     .replace(/[^a-z0-9]/g, '')}`;
   const currentTransit = caches?.transits.find((t) => t.adKey === adKey) || null;
   const profileLabel = getModelProfileLabel(activeProfile);
+  const canGeneratePdLedgers = Boolean(currentMdCache && currentAdCache && currentTransit);
+
+  function handleSelectMd(nextMdLord: string) {
+    const nextMd = bundle.dashaMasterTree.mahadashas.find((m) => m.mdLord === nextMdLord);
+    setMdLord(nextMdLord);
+    if (nextMd?.ads[0]) {
+      setAdLord(nextMd.ads[0].adLord);
+      setTransitFromDate(nextMd.ads[0].startDate);
+      setTransitToDate(nextMd.ads[0].endDate);
+      if (nextMd.ads[0].pds[0]) setSelectedPdIndex(nextMd.ads[0].pds[0].index);
+    }
+  }
+
+  function handleSelectAd(nextAdLord: string) {
+    const nextAd = selectedMdObj?.ads.find((a) => a.adLord === nextAdLord);
+    setAdLord(nextAdLord);
+    if (nextAd) {
+      setTransitFromDate(nextAd.startDate);
+      setTransitToDate(nextAd.endDate);
+      if (nextAd.pds[0]) setSelectedPdIndex(nextAd.pds[0].index);
+    }
+  }
+
+  async function handleToggleAdPromptPreview() {
+    if (showAdPromptPreview) {
+      setShowAdPromptPreview(false);
+      return;
+    }
+    setLoadingAdPromptPreview(true);
+    setError(null);
+    try {
+      const res = await fetch(
+        `/api/profiles/${encodeURIComponent(bundle.profile.personId)}/prompts/preview`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mdLord,
+            adLord,
+            pdLord: selectedAdObj?.pds[0]?.pdLord || 'Mercury',
+            ageFrom: Number(adAgeFrom),
+            ageTo: Number(adAgeTo),
+            customAdPrompt: adCustomPrompt,
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to preview AD prompt.');
+      const adBp = (data.blueprints as PromptBlueprintPreview[]).find((b) => b.layer === 'AD') || null;
+      setAdPromptPreview(adBp);
+      setShowAdPromptPreview(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to preview AD prompt.');
+    } finally {
+      setLoadingAdPromptPreview(false);
+    }
+  }
 
   async function handleIngestTransit() {
     setBusyStep('transit');
@@ -181,7 +251,7 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
       if (!res.ok) throw new Error(data.error || 'Transit ingestion failed.');
       await loadCaches();
       setStatusMessage(
-        `Transit bundle saved (${data.metadata.monthsFound.length} months, Moon stripped by ${data.metadata.compressionRatioPercent}% for AD macro).`
+        `Non-Moon transit bundle saved for ${mdLord} > ${adLord} (${data.metadata.monthsFound.length} months, Moon stripped by ${data.metadata.compressionRatioPercent}%).`
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Transit ingestion failed.');
@@ -191,6 +261,12 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
   }
 
   async function handleRunMd() {
+    if (currentMdCache) {
+      setError(
+        `MD Cache for ${mdLord} has already been created on ${profileLabel} and cannot be recreated.`
+      );
+      return;
+    }
     setBusyStep('md');
     setError(null);
     setStatusMessage(null);
@@ -205,7 +281,7 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
             mdLord,
             ageFrom: Number(mdAgeFrom),
             ageTo: Number(mdAgeTo),
-            includeNoMoonTransit: includeNoMoonInMd,
+            customPrompt: mdCustomPrompt.trim() || undefined,
           }),
         }
       );
@@ -213,9 +289,9 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
       if (!res.ok) throw new Error(data.error || 'MD Cache execution failed.');
       await loadCaches();
       onRefreshProfiles();
-      setExplorerTab('md');
+      setLedgerViewTab('md');
       setStatusMessage(
-        `${profileLabel} MD Cache saved for ${mdLord} (${data.artifact.modelUsed}).`
+        `One-time ${profileLabel} MD Cache created & locked for ${mdLord} (${data.artifact.modelUsed}).`
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'MD Cache generation failed.');
@@ -225,6 +301,16 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
   }
 
   async function handleRunAd() {
+    if (!currentMdCache) {
+      setError(`Create the one-time MD Cache for ${mdLord} first before firing its AD Cache.`);
+      return;
+    }
+    if (currentAdCache) {
+      setError(
+        `AD Cache for ${mdLord} > ${adLord} has already been created on ${profileLabel} and cannot be recreated.`
+      );
+      return;
+    }
     setBusyStep('ad');
     setError(null);
     setStatusMessage(null);
@@ -240,7 +326,7 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
             adLord,
             ageFrom: Number(adAgeFrom),
             ageTo: Number(adAgeTo),
-            includeNoMoonTransit: includeNoMoonInAd,
+            customPrompt: adCustomPrompt.trim() || undefined,
           }),
         }
       );
@@ -248,9 +334,9 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
       if (!res.ok) throw new Error(data.error || 'AD Cache execution failed.');
       await loadCaches();
       onRefreshProfiles();
-      setExplorerTab('ad');
+      setLedgerViewTab('ad');
       setStatusMessage(
-        `${profileLabel} AD Cache saved for ${mdLord} > ${adLord} (${data.artifact.modelUsed}).`
+        `One-time ${profileLabel} AD Cache created & locked for ${mdLord} > ${adLord} (${data.artifact.modelUsed}).`
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'AD Cache generation failed.');
@@ -260,6 +346,12 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
   }
 
   async function handleRunSingleDomainLedger(domainId: DomainId) {
+    if (!currentMdCache || !currentAdCache) {
+      setError(
+        `Create both the one-time MD Cache (${mdLord}) and AD Cache (${mdLord} > ${adLord}) before generating PD Event Ledgers.`
+      );
+      return;
+    }
     setBusyStep('pd');
     setBatchProgressText(null);
     setError(null);
@@ -285,9 +377,9 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
       await loadCaches();
       onRefreshProfiles();
       setActiveDomainId(domainId);
-      setExplorerTab('ledger');
+      setLedgerViewTab('pd');
       setStatusMessage(
-        `${profileLabel} ledger "${data.ledger.fileName}" saved (${data.ledger.totalTriggers} triggers across ${data.pdsRunNow} PD slice(s)).`
+        `${profileLabel} PD Event Ledger "${data.ledger.fileName}" saved (${data.ledger.totalTriggers} triggers across ${data.pdsRunNow} PD slice(s), Moon included).`
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Domain ledger execution failed.');
@@ -297,6 +389,12 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
   }
 
   async function handleRunAllSevenDomains() {
+    if (!currentMdCache || !currentAdCache) {
+      setError(
+        `Create both the one-time MD Cache (${mdLord}) and AD Cache (${mdLord} > ${adLord}) before generating PD Event Ledgers.`
+      );
+      return;
+    }
     setBusyStep('pd');
     setError(null);
     setStatusMessage(null);
@@ -306,7 +404,7 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
       for (let i = 0; i < LIFELINE_DOMAINS.length; i++) {
         const dom = LIFELINE_DOMAINS[i];
         setBatchProgressText(
-          `Generating ${i + 1}/7: ${dom.name} (${dom.id}.json) via ${profileLabel}...`
+          `PD Cache generating ${i + 1}/7 Event Ledger: ${dom.name} (${dom.id}.json) via ${profileLabel} (Moon Included)...`
         );
         const res = await fetch(
           `/api/profiles/${encodeURIComponent(bundle.profile.personId)}/execute/pd-ledger`,
@@ -325,17 +423,15 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
         );
         const data = await res.json();
         if (!res.ok) {
-          throw new Error(
-            data.error || `Stopped at ${dom.id}.json (${i + 1}/7).`
-          );
+          throw new Error(data.error || `Stopped at ${dom.id}.json (${i + 1}/7).`);
         }
         completed++;
         await loadCaches();
       }
       onRefreshProfiles();
-      setExplorerTab('ledger');
+      setLedgerViewTab('pd');
       setStatusMessage(
-        `All 7 domain ledgers generated and saved under ${profileLabel} for ${mdLord} > ${adLord}.`
+        `All 7 PD Event Ledgers generated under ${profileLabel} for ${mdLord} > ${adLord} (Moon included).`
       );
     } catch (err) {
       setError(
@@ -373,15 +469,15 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
       <div className="border-b border-[#E5DFD3] pb-6 flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div className="space-y-1.5">
           <p className="text-xs font-medium tracking-widest uppercase text-[#9A3412]">
-            {bundle.profile.personId} · Logged-In Profile: {profileLabel} (Locked)
+            {bundle.profile.personId} · Logged-In Profile: {profileLabel}
           </p>
           <h1 className="font-serif text-3xl font-semibold text-[#1C1917]">
-            Cache Pipeline &amp; 7-Domain Event Ledgers
+            MD Cache, AD Cache &amp; PD Event Ledgers
           </h1>
           <p className="text-sm text-[#57534E] max-w-2xl">
-            Every MD Cache, AD Cache, and Domain Ledger execution below runs exclusively on your
-            logged-in <strong className="text-[#1C1917]">{profileLabel}</strong> profile. Use{' '}
-            <em>Switch Profile</em> in the header to sign in with the other engine.
+            MD Cache and AD Cache always exclude Moon transits; PD Cache always includes Moon transits
+            to generate the 7 standalone Event Ledgers. Create your one-time MD Cache and AD Cache
+            first before firing PD Event Ledgers.
           </p>
         </div>
 
@@ -406,74 +502,28 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
               className="inline-flex items-center gap-1.5 rounded-md bg-[#9A3412] px-4 py-2 text-xs font-medium text-[#FBF9F5] hover:bg-[#7C2D12] transition-colors whitespace-nowrap"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              Query Ledgers in Q&amp;A
+              Query Event Ledgers in Q&amp;A
             </button>
           )}
         </div>
       </div>
 
-      {/* Target MD / AD Selection Bar */}
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-4 border border-[#E5DFD3] bg-[#F3EFE6]/50 rounded-lg p-4 items-end">
-        <div className="md:col-span-4 space-y-1.5">
-          <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-            Target Mahadasha (MD)
-          </label>
-          <select
-            value={mdLord}
-            onChange={(e) => {
-              const nextMd = bundle.dashaMasterTree.mahadashas.find(
-                (m) => m.mdLord === e.target.value
-              );
-              setMdLord(e.target.value);
-              if (nextMd?.ads[0]) {
-                setAdLord(nextMd.ads[0].adLord);
-                setTransitFromDate(nextMd.ads[0].startDate);
-                setTransitToDate(nextMd.ads[0].endDate);
-              }
-            }}
-            className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-2 text-xs font-medium text-[#1C1917]"
-          >
-            {bundle.dashaMasterTree.mahadashas.map((m) => (
-              <option key={m.index} value={m.mdLord}>
-                MD #{m.index}: {m.mdLord} ({m.startDate}..{m.endDate})
-              </option>
-            ))}
-          </select>
+      {/* Active Target Summary Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border border-[#E5DFD3] bg-[#F3EFE6]/50 rounded-lg px-5 py-3 text-xs">
+        <div className="font-mono text-[#1C1917]">
+          Active Selection: <strong className="text-[#9A3412]">{mdLord} MD</strong> &gt;{' '}
+          <strong className="text-[#1E3A8A]">{adLord} AD</strong>{' '}
+          <span className="text-[#57534E]">
+            ({selectedAdObj?.startDate}..{selectedAdObj?.endDate})
+          </span>
         </div>
-
-        <div className="md:col-span-5 space-y-1.5">
-          <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-            Target Antardasha (AD)
-          </label>
-          <select
-            value={adLord}
-            onChange={(e) => {
-              const nextAd = selectedMdObj?.ads.find((a) => a.adLord === e.target.value);
-              setAdLord(e.target.value);
-              if (nextAd) {
-                setTransitFromDate(nextAd.startDate);
-                setTransitToDate(nextAd.endDate);
-                if (nextAd.pds[0]) setSelectedPdIndex(nextAd.pds[0].index);
-              }
-            }}
-            className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-2 text-xs font-medium text-[#1C1917]"
-          >
-            {(selectedMdObj?.ads || []).map((a) => (
-              <option key={a.code} value={a.adLord}>
-                AD #{a.code}: {a.adLord} ({a.startDate}..{a.endDate} · {a.days}d · {a.pds.length} PDs)
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="md:col-span-3 text-xs font-mono tabular-nums text-[#57534E] pb-2">
-          <div>
-            {profileLabel}:{' '}
-            <span className="text-[#1C1917]">
-              {currentMdCache ? 'MD ✓' : 'MD —'} · {currentAdCache ? 'AD ✓' : 'AD —'} ·{' '}
-              {adDomainLedgerCount}/7 Ledgers
-            </span>
-          </div>
+        <div className="font-mono tabular-nums text-[#57534E]">
+          {profileLabel}:{' '}
+          <span className="text-[#1C1917]">
+            MD {currentMdCache ? 'Locked ✓' : 'Open'} (No-Moon) · AD{' '}
+            {currentAdCache ? 'Locked ✓' : 'Open'} (No-Moon) · PD Ledgers {adDomainLedgerCount}/7
+            (Moon ✓)
+          </span>
         </div>
       </div>
 
@@ -493,22 +543,43 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
         </div>
       )}
 
-      {/* Steps 1–3: MD Cache, Transit Ingestion, AD Cache */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Step 1: Layer 2 MD Cache */}
+      {/* Steps 1–3: One-Time MD Cache, Shared Non-Moon Transits, One-Time AD Cache */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+        {/* Step 1: One-Time MD Cache with MD Dropdown + Age */}
         <section className="border border-[#E5DFD3] rounded-lg bg-[#FBF9F5] p-5 space-y-4">
           <div className="flex items-baseline justify-between gap-2">
             <div>
               <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[#9A3412]">
-                Step 1 · Layer 2 Cache
+                Step 1 · One-Time MD Cache
               </span>
               <h2 className="font-serif text-lg font-semibold text-[#1C1917]">
-                MD Cache ({mdLord})
+                Select MD &amp; Age Bracket
               </h2>
             </div>
             <span className="font-mono text-xs text-[#57534E]">
-              {currentMdCache ? 'Cached ✓' : 'Pending'}
+              {currentMdCache ? 'Locked ✓' : 'One-Time'}
             </span>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+              Mahadasha (MD) to Create
+            </label>
+            <select
+              value={mdLord}
+              onChange={(e) => handleSelectMd(e.target.value)}
+              className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-2 text-xs font-medium text-[#1C1917]"
+            >
+              {bundle.dashaMasterTree.mahadashas.map((m) => {
+                const isCached = Boolean(findMd(activeBucket, m.mdLord));
+                return (
+                  <option key={m.index} value={m.mdLord}>
+                    MD #{m.index}: {m.mdLord} ({m.startDate}..{m.endDate})
+                    {isCached ? ' — Created ✓' : ''}
+                  </option>
+                );
+              })}
+            </select>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -520,9 +591,10 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                 type="number"
                 min={0}
                 max={115}
+                disabled={Boolean(currentMdCache)}
                 value={mdAgeFrom}
                 onChange={(e) => setMdAgeFrom(e.target.value)}
-                className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-1.5 font-mono text-xs tabular-nums"
+                className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-1.5 font-mono text-xs tabular-nums disabled:opacity-60"
               />
             </div>
             <div className="space-y-1">
@@ -533,43 +605,67 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                 type="number"
                 min={0}
                 max={120}
+                disabled={Boolean(currentMdCache)}
                 value={mdAgeTo}
                 onChange={(e) => setMdAgeTo(e.target.value)}
-                className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-1.5 font-mono text-xs tabular-nums"
+                className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-1.5 font-mono text-xs tabular-nums disabled:opacity-60"
               />
             </div>
           </div>
 
-          <label className="flex items-start gap-2 text-xs text-[#57534E]">
-            <input
-              type="checkbox"
-              checked={includeNoMoonInMd}
-              onChange={(e) => setIncludeNoMoonInMd(e.target.checked)}
-              className="rounded border-[#D6CEBE] mt-0.5"
+          <div className="space-y-1">
+            <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+              Optional MD Prompt Focus
+            </label>
+            <textarea
+              rows={2}
+              disabled={Boolean(currentMdCache)}
+              value={mdCustomPrompt}
+              onChange={(e) => setMdCustomPrompt(e.target.value)}
+              placeholder="Optional instructions for MD natal promise weighting..."
+              className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] p-2 text-xs text-[#1C1917] disabled:opacity-60"
             />
-            <span>Include No-Moon macro transit if loaded</span>
-          </label>
+          </div>
+
+          <p className="font-mono text-[11px] text-[#57534E]">
+            Policy: Pure Natal + Age Bracket · Moon transits always excluded.
+          </p>
 
           <button
             type="button"
-            disabled={busyStep !== null}
+            disabled={busyStep !== null || Boolean(currentMdCache)}
             onClick={handleRunMd}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-md bg-[#1C1917] px-4 py-2 text-xs font-medium text-[#FBF9F5] hover:bg-[#1C1917]/85 disabled:opacity-60 transition-colors"
+            className={`w-full inline-flex items-center justify-center gap-2 rounded-md px-4 py-2 text-xs font-medium transition-colors ${
+              currentMdCache
+                ? 'border border-[#14532D]/30 bg-[#14532D]/10 text-[#14532D] cursor-not-allowed'
+                : 'bg-[#1C1917] text-[#FBF9F5] hover:bg-[#1C1917]/85 disabled:opacity-60'
+            }`}
           >
-            <Play className="w-3.5 h-3.5" />
-            {busyStep === 'md' ? `Running ${profileLabel}...` : `Run MD Cache (${profileLabel})`}
+            {currentMdCache ? (
+              <>
+                <Lock className="w-3.5 h-3.5" />
+                {mdLord} MD Cache Created (Locked)
+              </>
+            ) : (
+              <>
+                <Play className="w-3.5 h-3.5" />
+                {busyStep === 'md'
+                  ? `Creating ${mdLord} MD Cache...`
+                  : `Create MD Cache (${mdLord} · ${profileLabel})`}
+              </>
+            )}
           </button>
         </section>
 
-        {/* Step 2: Shared Transit Ingestion & Moon Stripper */}
+        {/* Step 2: Shared Non-Moon Transits */}
         <section className="border border-[#E5DFD3] rounded-lg bg-[#FBF9F5] p-5 space-y-4">
           <div className="flex items-baseline justify-between gap-2">
             <div>
               <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[#1E3A8A]">
-                Step 2 · Shared Transits
+                Step 2 · Non-Moon Transits
               </span>
               <h2 className="font-serif text-lg font-semibold text-[#1C1917]">
-                ≤12-Mo Chunks &amp; Strip Moon
+                Ingest &amp; Strip Moon ({adLord})
               </h2>
             </div>
             <span className="font-mono text-xs text-[#57534E]">
@@ -620,7 +716,7 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
 
           {transitMode === 'raw' && (
             <textarea
-              rows={2}
+              rows={3}
               value={rawTransitText}
               onChange={(e) => setRawTransitText(e.target.value)}
               placeholder="Paste Gochara transit dump..."
@@ -636,30 +732,56 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
             </div>
           )}
 
+          <p className="font-mono text-[11px] text-[#57534E]">
+            Policy: Moon stripped for AD Cache; full Moon preserved in raw bundle for PD Event
+            Ledgers.
+          </p>
+
           <button
             type="button"
             disabled={busyStep !== null}
             onClick={handleIngestTransit}
             className="w-full inline-flex items-center justify-center gap-2 rounded-md border border-[#1E3A8A] bg-[#1E3A8A] px-4 py-2 text-xs font-medium text-[#FBF9F5] hover:bg-[#1E3A8A]/90 disabled:opacity-60 transition-colors"
           >
-            {busyStep === 'transit' ? 'Loading Transits...' : 'Ingest & Strip Moon Macro'}
+            {busyStep === 'transit' ? 'Stripping Moon & Saving...' : `Load Transits (${mdLord} > ${adLord})`}
           </button>
         </section>
 
-        {/* Step 3: Layer 3 AD Cache */}
+        {/* Step 3: One-Time AD Cache with AD Dropdown + Age + AD Prompt */}
         <section className="border border-[#E5DFD3] rounded-lg bg-[#FBF9F5] p-5 space-y-4">
           <div className="flex items-baseline justify-between gap-2">
             <div>
               <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[#9A3412]">
-                Step 3 · Layer 3 Cache
+                Step 3 · One-Time AD Cache
               </span>
               <h2 className="font-serif text-lg font-semibold text-[#1C1917]">
-                AD Cache ({adLord})
+                Select AD, Age &amp; Prompt
               </h2>
             </div>
             <span className="font-mono text-xs text-[#57534E]">
-              {currentAdCache ? 'Cached ✓' : 'Pending'}
+              {currentAdCache ? 'Locked ✓' : 'One-Time'}
             </span>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+              Antardasha (AD) to Fire ({mdLord} MD)
+            </label>
+            <select
+              value={adLord}
+              onChange={(e) => handleSelectAd(e.target.value)}
+              className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-2 text-xs font-medium text-[#1C1917]"
+            >
+              {(selectedMdObj?.ads || []).map((a) => {
+                const isCached = Boolean(findAd(activeBucket, mdLord, a.adLord));
+                return (
+                  <option key={a.code} value={a.adLord}>
+                    AD #{a.code}: {a.adLord} ({a.startDate}..{a.endDate})
+                    {isCached ? ' — Created ✓' : ''}
+                  </option>
+                );
+              })}
+            </select>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -671,9 +793,10 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                 type="number"
                 min={0}
                 max={115}
+                disabled={Boolean(currentAdCache)}
                 value={adAgeFrom}
                 onChange={(e) => setAdAgeFrom(e.target.value)}
-                className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-1.5 font-mono text-xs tabular-nums"
+                className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-1.5 font-mono text-xs tabular-nums disabled:opacity-60"
               />
             </div>
             <div className="space-y-1">
@@ -684,52 +807,118 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                 type="number"
                 min={0}
                 max={120}
+                disabled={Boolean(currentAdCache)}
                 value={adAgeTo}
                 onChange={(e) => setAdAgeTo(e.target.value)}
-                className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-1.5 font-mono text-xs tabular-nums"
+                className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-1.5 font-mono text-xs tabular-nums disabled:opacity-60"
               />
             </div>
           </div>
 
-          <label className="flex items-start gap-2 text-xs text-[#57534E]">
-            <input
-              type="checkbox"
-              checked={includeNoMoonInAd}
-              onChange={(e) => setIncludeNoMoonInAd(e.target.checked)}
-              className="rounded border-[#D6CEBE] mt-0.5"
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                AD Prompt Instruction
+              </label>
+              <button
+                type="button"
+                onClick={handleToggleAdPromptPreview}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1E3A8A] hover:underline"
+              >
+                <Eye className="w-3 h-3" />
+                {loadingAdPromptPreview
+                  ? 'Loading...'
+                  : showAdPromptPreview
+                    ? 'Hide Full Prompt'
+                    : 'Preview AD Prompt'}
+              </button>
+            </div>
+            <textarea
+              rows={2}
+              disabled={Boolean(currentAdCache)}
+              value={adCustomPrompt}
+              onChange={(e) => setAdCustomPrompt(e.target.value)}
+              placeholder={`Enter AD focus/prompt for ${mdLord} > ${adLord} (e.g., evaluate job restart vs. business)...`}
+              className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] p-2 text-xs text-[#1C1917] disabled:opacity-60"
             />
-            <span>Correlate No-Moon AD macro transit</span>
-          </label>
+          </div>
+
+          {showAdPromptPreview && adPromptPreview && (
+            <div className="rounded border border-[#D6CEBE] bg-[#F3EFE6]/70 p-2.5 space-y-1">
+              <div className="font-mono text-[10px] font-semibold text-[#9A3412]">
+                {adPromptPreview.targetWindowLabel} · ~
+                {adPromptPreview.metrics.estimatedTokens.toLocaleString()} tokens (Moon Excluded)
+              </div>
+              <pre className="max-h-36 overflow-auto font-mono text-[10px] leading-relaxed text-[#1C1917] whitespace-pre-wrap">
+                {adPromptPreview.systemInstruction}
+                {'\n\n'}
+                {adPromptPreview.userPrompt.slice(0, 1400)}...
+              </pre>
+            </div>
+          )}
+
+          <p className="font-mono text-[11px] text-[#57534E]">
+            Policy: Moon transits always excluded from AD Cache.
+          </p>
 
           <button
             type="button"
-            disabled={busyStep !== null}
+            disabled={busyStep !== null || !currentMdCache || Boolean(currentAdCache)}
             onClick={handleRunAd}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-md bg-[#1C1917] px-4 py-2 text-xs font-medium text-[#FBF9F5] hover:bg-[#1C1917]/85 disabled:opacity-60 transition-colors"
+            className={`w-full inline-flex items-center justify-center gap-2 rounded-md px-4 py-2 text-xs font-medium transition-colors ${
+              currentAdCache
+                ? 'border border-[#14532D]/30 bg-[#14532D]/10 text-[#14532D] cursor-not-allowed'
+                : !currentMdCache
+                  ? 'border border-[#D6CEBE] bg-[#EBE5D8] text-[#57534E] cursor-not-allowed'
+                  : 'bg-[#1C1917] text-[#FBF9F5] hover:bg-[#1C1917]/85 disabled:opacity-60'
+            }`}
           >
-            <Play className="w-3.5 h-3.5" />
-            {busyStep === 'ad' ? `Running ${profileLabel}...` : `Run AD Cache (${profileLabel})`}
+            {currentAdCache ? (
+              <>
+                <Lock className="w-3.5 h-3.5" />
+                {adLord} AD Cache Created (Locked)
+              </>
+            ) : !currentMdCache ? (
+              `Create ${mdLord} MD Cache First`
+            ) : (
+              <>
+                <Play className="w-3.5 h-3.5" />
+                {busyStep === 'ad'
+                  ? `Firing ${adLord} AD Cache...`
+                  : `Fire AD Cache (${mdLord} > ${adLord})`}
+              </>
+            )}
           </button>
         </section>
       </div>
 
-      {/* Step 4: 7 Standalone Domain Event Ledgers */}
+      {/* Step 4: PD Cache -> Creates the 7 Event Ledgers (Moon Included, Requires Locked MD + AD) */}
       <section className="border border-[#E5DFD3] rounded-lg bg-[#FBF9F5] p-6 space-y-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between border-b border-[#E5DFD3] pb-4">
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[#9A3412]">
-              Step 4 · Per-Domain AD Ledgers (Moon Restored Across All PDs)
+              Step 4 · PD Cache → Generates Event Ledgers (Moon Included)
             </span>
             <h2 className="font-serif text-xl font-semibold text-[#1C1917]">
-              7 Standalone Domain Ledgers for {mdLord} &gt; {adLord}
+              PD Event Ledgers (7 Standalone Domains for {mdLord} &gt; {adLord})
             </h2>
             <p className="text-xs text-[#57534E] max-w-2xl">
-              Generates one focused JSON file per domain (
+              PD Cache restores full Moon transits (Tara Bala, Chandra Bala, PAR Moon exchanges,
+              G1–G3 Gates) and creates the 7 actionable Event Ledgers (
               <span className="font-mono text-[#1C1917]">career.json</span>,{' '}
               <span className="font-mono text-[#1C1917]">relationships.json</span>,{' '}
-              <span className="font-mono text-[#1C1917]">finance.json</span>, etc.) under{' '}
-              <span className="font-mono text-[#1C1917]">caches/{activeProfile}/ledgers/{adKey}/</span>{' '}
-              so downstream Private &amp; Public LLMs read only the relevant domain file.
+              <span className="font-mono text-[#1C1917]">finance.json</span>, etc.). Prerequisites:{' '}
+              <strong className={currentMdCache ? 'text-[#14532D]' : 'text-[#9A3412]'}>
+                {mdLord} MD Cache {currentMdCache ? '✓' : 'Required'}
+              </strong>{' '}
+              ·{' '}
+              <strong className={currentAdCache ? 'text-[#14532D]' : 'text-[#9A3412]'}>
+                {adLord} AD Cache {currentAdCache ? '✓' : 'Required'}
+              </strong>{' '}
+              ·{' '}
+              <strong className={currentTransit ? 'text-[#14532D]' : 'text-[#9A3412]'}>
+                Full Moon Transits {currentTransit ? '✓' : 'Required'}
+              </strong>
             </p>
           </div>
 
@@ -759,14 +948,14 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
 
             <button
               type="button"
-              disabled={busyStep !== null}
+              disabled={busyStep !== null || !canGeneratePdLedgers}
               onClick={handleRunAllSevenDomains}
-              className="inline-flex items-center gap-2 rounded-md bg-[#9A3412] px-4 py-2 text-xs font-medium text-[#FBF9F5] hover:bg-[#7C2D12] disabled:opacity-60 transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-2 rounded-md bg-[#9A3412] px-4 py-2 text-xs font-medium text-[#FBF9F5] hover:bg-[#7C2D12] disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
             >
               <ArrowRight className="w-3.5 h-3.5" />
               {busyStep === 'pd' && batchProgressText
-                ? 'Running 7 Domains...'
-                : `Generate All 7 Domain Ledgers (${profileLabel})`}
+                ? 'Running 7 Event Ledgers...'
+                : `Generate All 7 Event Ledgers (${profileLabel})`}
             </button>
           </div>
         </div>
@@ -797,16 +986,16 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
 
                 <div className="font-mono text-[11px] tabular-nums text-[#57534E]">
                   {saved
-                    ? `${saved.totalTriggers} triggers · ${(saved.bytes / 1024).toFixed(1)} KB`
-                    : `${dom.scenarios.length} scenarios · Not generated`}
+                    ? `${saved.totalTriggers} events · ${(saved.bytes / 1024).toFixed(1)} KB`
+                    : `${dom.scenarios.length} scenarios · Pending`}
                 </div>
 
                 <div className="flex items-center justify-between gap-2 pt-1">
                   <button
                     type="button"
-                    disabled={busyStep !== null}
+                    disabled={busyStep !== null || !canGeneratePdLedgers}
                     onClick={() => handleRunSingleDomainLedger(dom.id)}
-                    className="rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-[11px] font-medium text-[#1C1917] hover:bg-[#EBE5D8] disabled:opacity-50"
+                    className="rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-[11px] font-medium text-[#1C1917] hover:bg-[#EBE5D8] disabled:opacity-45 disabled:cursor-not-allowed"
                   >
                     {saved ? 'Rebuild' : 'Generate'}
                   </button>
@@ -814,11 +1003,11 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                     type="button"
                     onClick={() => {
                       setActiveDomainId(dom.id);
-                      setExplorerTab('ledger');
+                      setLedgerViewTab('pd');
                     }}
                     className="text-[11px] font-medium text-[#1E3A8A] hover:underline"
                   >
-                    Inspect Ledger
+                    Open Ledger
                   </button>
                 </div>
               </div>
@@ -827,26 +1016,32 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
         </div>
       </section>
 
-      {/* Cache & Side-by-Side Comparison Explorer */}
+      {/* THREE SEPARATE LEDGERS: 1) MD Cache Ledger  2) AD Cache Ledger  3) PD Event Ledgers */}
       <div className="border border-[#E5DFD3] rounded-lg bg-[#FBF9F5] overflow-hidden">
         <div className="border-b border-[#E5DFD3] bg-[#F3EFE6]/70 px-5 py-3 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-1 p-1 bg-[#EBE5D8] rounded-md">
             {(
               [
                 [
-                  'ledger',
-                  `Domain Ledger: ${activeDomainId}.json (${currentDomainLedger?.totalTriggers || 0})`,
+                  'md',
+                  `1. MD Cache Ledger (${activeBucket?.mdCaches.length || 0} saved)`,
                 ],
-                ['md', 'MD 27-Scenario Matrix'],
-                ['ad', 'AD Unfolding Matrix'],
+                [
+                  'ad',
+                  `2. AD Cache Ledger (${activeBucket?.adCaches.length || 0} saved)`,
+                ],
+                [
+                  'pd',
+                  `3. PD Event Ledger: ${activeDomainId}.json (${currentDomainLedger?.totalTriggers || 0})`,
+                ],
               ] as const
             ).map(([t, label]) => (
               <button
                 key={t}
                 type="button"
-                onClick={() => setExplorerTab(t)}
+                onClick={() => setLedgerViewTab(t)}
                 className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                  explorerTab === t
+                  ledgerViewTab === t
                     ? 'bg-[#FBF9F5] text-[#1C1917] shadow-xs'
                     : 'text-[#57534E] hover:text-[#1C1917]'
                 }`}
@@ -879,11 +1074,11 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                         {getModelProfileLabel(prof)}
                       </h3>
                       <span className="font-mono text-xs text-[#57534E]">
-                        {explorerTab === 'ledger'
+                        {ledgerViewTab === 'pd'
                           ? domLedger
-                            ? `${domLedger.fileName} · ${domLedger.totalTriggers} triggers`
+                            ? `${domLedger.fileName} · ${domLedger.totalTriggers} events`
                             : `No ${activeDomainId}.json`
-                          : explorerTab === 'ad'
+                          : ledgerViewTab === 'ad'
                             ? ad
                               ? ad.modelUsed
                               : 'No AD Cache'
@@ -893,7 +1088,7 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                       </span>
                     </div>
 
-                    {explorerTab === 'ledger' && (
+                    {ledgerViewTab === 'pd' && (
                       <div className="space-y-3 max-h-[540px] overflow-auto">
                         {!domLedger ? (
                           <p className="text-xs text-[#57534E]">
@@ -924,7 +1119,7 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                       </div>
                     )}
 
-                    {explorerTab === 'ad' && (
+                    {ledgerViewTab === 'ad' && (
                       <div className="space-y-3 max-h-[540px] overflow-auto text-xs">
                         {!ad ? (
                           <p className="text-xs text-[#57534E]">
@@ -937,7 +1132,10 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                               {ad.adChamber.mdAdAxis} · {ad.adChamber.netChamberTone}
                             </p>
                             {ad.domains.map((d) => (
-                              <div key={d.domainId} className="space-y-1.5 border-t border-[#E5DFD3] pt-2">
+                              <div
+                                key={d.domainId}
+                                className="space-y-1.5 border-t border-[#E5DFD3] pt-2"
+                              >
                                 <div className="font-semibold uppercase text-[11px] text-[#57534E]">
                                   {d.domainId}
                                 </div>
@@ -956,7 +1154,7 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                       </div>
                     )}
 
-                    {explorerTab === 'md' && (
+                    {ledgerViewTab === 'md' && (
                       <div className="space-y-3 max-h-[540px] overflow-auto text-xs">
                         {!md ? (
                           <p className="text-xs text-[#57534E]">
@@ -968,7 +1166,10 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                               <strong>{md.mdLord}:</strong> {md.mdLordProfile.macroTheme}
                             </p>
                             {md.domains.map((d) => (
-                              <div key={d.domainId} className="space-y-1.5 border-t border-[#E5DFD3] pt-2">
+                              <div
+                                key={d.domainId}
+                                className="space-y-1.5 border-t border-[#E5DFD3] pt-2"
+                              >
                                 <div className="font-semibold text-[#1C1917]">
                                   {d.domainName} ({d.baselinePromiseScore}%)
                                 </div>
@@ -990,24 +1191,228 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
             </div>
           ) : (
             <>
-              {explorerTab === 'ledger' && (
+              {/* 1. SEPARATE MD CACHE LEDGER */}
+              {ledgerViewTab === 'md' && (
+                <div className="space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5DFD3] pb-3">
+                    <div>
+                      <h3 className="font-serif text-lg font-semibold text-[#1C1917]">
+                        MD Cache Ledger (One-Time Natal Promise · {profileLabel})
+                      </h3>
+                      <p className="text-xs text-[#57534E]">
+                        Stored at <span className="font-mono">caches/{activeProfile}/md_&lt;lord&gt;.json</span> ·
+                        Moon transits excluded · Locked once created.
+                      </p>
+                    </div>
+                    {(activeBucket?.mdCaches || []).length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {(activeBucket?.mdCaches || []).map((m) => (
+                          <button
+                            key={m.mdLord}
+                            type="button"
+                            onClick={() => handleSelectMd(m.mdLord)}
+                            className={`rounded border px-2.5 py-1 font-mono text-xs transition-colors ${
+                              m.mdLord.toLowerCase() === mdLord.toLowerCase()
+                                ? 'border-[#9A3412] bg-[#9A3412] text-[#FBF9F5]'
+                                : 'border-[#D6CEBE] bg-[#FBF9F5] text-[#1C1917] hover:bg-[#EBE5D8]'
+                            }`}
+                          >
+                            {m.mdLord} MD ({m.ageBracket.from}–{m.ageBracket.to}y)
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {!currentMdCache ? (
+                    <p className="text-sm text-[#57534E]">
+                      No {profileLabel} MD Cache ledger exists yet for <strong>{mdLord}</strong>.
+                      Select your Mahadasha and Age Bracket in Step 1 above to create it once.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="border border-[#E5DFD3] rounded-md p-4 bg-[#F3EFE6]/45 space-y-1 text-xs">
+                        <div className="font-mono text-[#9A3412] font-semibold">
+                          {currentMdCache.mdLord} MD ({currentMdCache.mdSpan}) · Age{' '}
+                          {currentMdCache.ageBracket.from}–{currentMdCache.ageBracket.to} yrs ·{' '}
+                          {currentMdCache.modelUsed} · One-Time Locked
+                        </div>
+                        <p className="text-[#1C1917]">
+                          {currentMdCache.mdLordProfile.d1Placement} · Owns{' '}
+                          {currentMdCache.mdLordProfile.ownsHouses.join(', ')} ·{' '}
+                          {currentMdCache.mdLordProfile.nakshatraDispositorChain}
+                        </p>
+                        <p className="text-[#57534E]">{currentMdCache.mdLordProfile.macroTheme}</p>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {currentMdCache.domains.map((dom) => (
+                          <div
+                            key={dom.domainId}
+                            className="border border-[#E5DFD3] rounded-md p-4 space-y-2.5"
+                          >
+                            <div className="flex items-baseline justify-between">
+                              <h4 className="font-serif text-base font-semibold text-[#1C1917]">
+                                {dom.domainName}
+                              </h4>
+                              <span className="font-mono text-xs font-semibold text-[#9A3412]">
+                                {dom.baselinePromiseScore}%
+                              </span>
+                            </div>
+                            <div className="space-y-2 text-xs">
+                              {dom.scenarios.map((sc) => (
+                                <div
+                                  key={sc.scenarioId}
+                                  className="border-t border-[#E5DFD3]/70 pt-2"
+                                >
+                                  <div className="font-mono text-[11px] text-[#57534E]">
+                                    <span className="font-semibold text-[#9A3412]">
+                                      {sc.scenarioId}
+                                    </span>{' '}
+                                    · {sc.corridorId} · {sc.polarity} · Age: {sc.ageRelevance}
+                                  </div>
+                                  <p className="mt-0.5 text-[#1C1917]/90 leading-relaxed">
+                                    {sc.macroPromise}
+                                  </p>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* 2. SEPARATE AD CACHE LEDGER */}
+              {ledgerViewTab === 'ad' && (
+                <div className="space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5DFD3] pb-3">
+                    <div>
+                      <h3 className="font-serif text-lg font-semibold text-[#1C1917]">
+                        AD Cache Ledger (One-Time AD Unfolding · {profileLabel})
+                      </h3>
+                      <p className="text-xs text-[#57534E]">
+                        Stored at{' '}
+                        <span className="font-mono">
+                          caches/{activeProfile}/ad_&lt;md&gt;_&lt;ad&gt;.json
+                        </span>{' '}
+                        · Moon transits excluded · Locked once created.
+                      </p>
+                    </div>
+                    {(activeBucket?.adCaches || []).length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {(activeBucket?.adCaches || []).map((a) => (
+                          <button
+                            key={`${a.mdLord}_${a.adLord}`}
+                            type="button"
+                            onClick={() => {
+                              setMdLord(a.mdLord);
+                              setAdLord(a.adLord);
+                            }}
+                            className={`rounded border px-2.5 py-1 font-mono text-xs transition-colors ${
+                              a.mdLord.toLowerCase() === mdLord.toLowerCase() &&
+                              a.adLord.toLowerCase() === adLord.toLowerCase()
+                                ? 'border-[#1E3A8A] bg-[#1E3A8A] text-[#FBF9F5]'
+                                : 'border-[#D6CEBE] bg-[#FBF9F5] text-[#1C1917] hover:bg-[#EBE5D8]'
+                            }`}
+                          >
+                            {a.mdLord} &gt; {a.adLord} ({a.ageBracket.from}–{a.ageBracket.to}y)
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {!currentAdCache ? (
+                    <p className="text-sm text-[#57534E]">
+                      No {profileLabel} AD Cache ledger exists yet for{' '}
+                      <strong>
+                        {mdLord} &gt; {adLord}
+                      </strong>
+                      . Select the AD, Age Bracket, and Prompt in Step 3 above to fire it once.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="border border-[#E5DFD3] rounded-md p-4 bg-[#F3EFE6]/45 space-y-1.5 text-xs">
+                        <div className="font-mono text-[#1E3A8A] font-semibold">
+                          {currentAdCache.mdLord} &gt; {currentAdCache.adLord} (
+                          {currentAdCache.adSpan}) · Age {currentAdCache.ageBracket.from}–
+                          {currentAdCache.ageBracket.to} yrs · {currentAdCache.modelUsed} · One-Time
+                          Locked
+                        </div>
+                        <p className="text-[#1C1917]">
+                          <strong>ADCHAMBER:</strong> {currentAdCache.adChamber.adLordPlacement} ·
+                          Ruled {currentAdCache.adChamber.ruledHouses.join(', ')} · Axis{' '}
+                          {currentAdCache.adChamber.mdAdAxis} ·{' '}
+                          {currentAdCache.adChamber.netChamberTone}
+                        </p>
+                        {currentAdCache.macroTransitHighlights.length > 0 && (
+                          <ul className="list-disc pl-4 text-[#57534E] space-y-0.5">
+                            {currentAdCache.macroTransitHighlights.map((h, i) => (
+                              <li key={i}>{h}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {currentAdCache.domains.map((dom) => (
+                          <div
+                            key={dom.domainId}
+                            className="border border-[#E5DFD3] rounded-md p-4 space-y-2.5"
+                          >
+                            <h4 className="font-serif text-base font-semibold text-[#1C1917] uppercase text-xs tracking-wider">
+                              {dom.domainId}
+                            </h4>
+                            <div className="space-y-2 text-xs">
+                              {dom.scenarios.map((sc) => (
+                                <div
+                                  key={sc.scenarioId}
+                                  className="border-t border-[#E5DFD3]/70 pt-2"
+                                >
+                                  <div className="font-mono text-[11px] text-[#57534E]">
+                                    <span className="font-semibold text-[#9A3412]">
+                                      {sc.scenarioId}
+                                    </span>{' '}
+                                    · {sc.adCorridorId} · {sc.activationState}
+                                  </div>
+                                  <p className="mt-0.5 text-[#1C1917]/90 leading-relaxed">
+                                    {sc.adUnfoldingNarrative}
+                                  </p>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* 3. SEPARATE PD EVENT LEDGERS */}
+              {ledgerViewTab === 'pd' && (
                 <div className="space-y-5">
                   {!currentDomainLedger ? (
                     <p className="text-sm text-[#57534E]">
-                      Ledger file <span className="font-mono text-[#1C1917]">{activeDomainId}.json</span>{' '}
-                      has not been generated yet under <strong className="text-[#1C1917]">{profileLabel}</strong>{' '}
-                      for {mdLord} &gt; {adLord}. Click <em>Generate</em> on its domain card above.
+                      PD Event Ledger{' '}
+                      <span className="font-mono text-[#1C1917]">{activeDomainId}.json</span> has
+                      not been created yet under{' '}
+                      <strong className="text-[#1C1917]">{profileLabel}</strong> for {mdLord} &gt;{' '}
+                      {adLord}. Ensure MD Cache &amp; AD Cache are created, then click{' '}
+                      <em>Generate</em> in Step 4 above.
                     </p>
                   ) : (
                     <>
                       <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs font-mono text-[#57534E]">
                         <span>
-                          File: caches/{activeProfile}/ledgers/{adKey}/{currentDomainLedger.fileName}
+                          PD Event Ledger File: caches/{activeProfile}/ledgers/{adKey}/
+                          {currentDomainLedger.fileName}
                         </span>
                         <span className="tabular-nums">
-                          {currentDomainLedger.totalTriggers} triggers ·{' '}
+                          {currentDomainLedger.totalTriggers} events ·{' '}
                           {(currentDomainLedger.bytes / 1024).toFixed(1)} KB ·{' '}
-                          {currentDomainLedger.modelUsed}
+                          {currentDomainLedger.modelUsed} · Moon Included
                         </span>
                       </div>
 
@@ -1102,118 +1507,6 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                             <p className="text-xs leading-relaxed text-[#1C1917]">
                               {tr.eventDescription}
                             </p>
-                          </div>
-                        ))}
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
-
-              {explorerTab === 'md' && (
-                <div className="space-y-4">
-                  {!currentMdCache ? (
-                    <p className="text-sm text-[#57534E]">
-                      No {profileLabel} MD Cache generated yet for {mdLord}.
-                    </p>
-                  ) : (
-                    <>
-                      <div className="border border-[#E5DFD3] rounded-md p-4 bg-[#F3EFE6]/45 space-y-1 text-xs">
-                        <div className="font-mono text-[#9A3412] font-semibold">
-                          {currentMdCache.mdLord} MD ({currentMdCache.mdSpan}) · Age{' '}
-                          {currentMdCache.ageBracket.from}–{currentMdCache.ageBracket.to} yrs ·{' '}
-                          {currentMdCache.modelUsed}
-                        </div>
-                        <p className="text-[#1C1917]">
-                          {currentMdCache.mdLordProfile.d1Placement} · Owns{' '}
-                          {currentMdCache.mdLordProfile.ownsHouses.join(', ')} ·{' '}
-                          {currentMdCache.mdLordProfile.nakshatraDispositorChain}
-                        </p>
-                        <p className="text-[#57534E]">{currentMdCache.mdLordProfile.macroTheme}</p>
-                      </div>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {currentMdCache.domains.map((dom) => (
-                          <div key={dom.domainId} className="border border-[#E5DFD3] rounded-md p-4 space-y-2.5">
-                            <div className="flex items-baseline justify-between">
-                              <h3 className="font-serif text-base font-semibold text-[#1C1917]">
-                                {dom.domainName}
-                              </h3>
-                              <span className="font-mono text-xs font-semibold text-[#9A3412]">
-                                {dom.baselinePromiseScore}%
-                              </span>
-                            </div>
-                            <div className="space-y-2 text-xs">
-                              {dom.scenarios.map((sc) => (
-                                <div key={sc.scenarioId} className="border-t border-[#E5DFD3]/70 pt-2">
-                                  <div className="font-mono text-[11px] text-[#57534E]">
-                                    <span className="font-semibold text-[#9A3412]">
-                                      {sc.scenarioId}
-                                    </span>{' '}
-                                    · {sc.corridorId} · {sc.polarity} · Age: {sc.ageRelevance}
-                                  </div>
-                                  <p className="mt-0.5 text-[#1C1917]/90 leading-relaxed">
-                                    {sc.macroPromise}
-                                  </p>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
-
-              {explorerTab === 'ad' && (
-                <div className="space-y-4">
-                  {!currentAdCache ? (
-                    <p className="text-sm text-[#57534E]">
-                      No {profileLabel} AD Cache generated yet for {mdLord} &gt; {adLord}.
-                    </p>
-                  ) : (
-                    <>
-                      <div className="border border-[#E5DFD3] rounded-md p-4 bg-[#F3EFE6]/45 space-y-1.5 text-xs">
-                        <div className="font-mono text-[#1E3A8A] font-semibold">
-                          {currentAdCache.mdLord} &gt; {currentAdCache.adLord} (
-                          {currentAdCache.adSpan}) · Age {currentAdCache.ageBracket.from}–
-                          {currentAdCache.ageBracket.to} yrs · {currentAdCache.modelUsed}
-                        </div>
-                        <p className="text-[#1C1917]">
-                          <strong>ADCHAMBER:</strong> {currentAdCache.adChamber.adLordPlacement} ·
-                          Ruled {currentAdCache.adChamber.ruledHouses.join(', ')} · Axis{' '}
-                          {currentAdCache.adChamber.mdAdAxis} ·{' '}
-                          {currentAdCache.adChamber.netChamberTone}
-                        </p>
-                        {currentAdCache.macroTransitHighlights.length > 0 && (
-                          <ul className="list-disc pl-4 text-[#57534E] space-y-0.5">
-                            {currentAdCache.macroTransitHighlights.map((h, i) => (
-                              <li key={i}>{h}</li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {currentAdCache.domains.map((dom) => (
-                          <div key={dom.domainId} className="border border-[#E5DFD3] rounded-md p-4 space-y-2.5">
-                            <h3 className="font-serif text-base font-semibold text-[#1C1917] uppercase text-xs tracking-wider">
-                              {dom.domainId}
-                            </h3>
-                            <div className="space-y-2 text-xs">
-                              {dom.scenarios.map((sc) => (
-                                <div key={sc.scenarioId} className="border-t border-[#E5DFD3]/70 pt-2">
-                                  <div className="font-mono text-[11px] text-[#57534E]">
-                                    <span className="font-semibold text-[#9A3412]">
-                                      {sc.scenarioId}
-                                    </span>{' '}
-                                    · {sc.adCorridorId} · {sc.activationState}
-                                  </div>
-                                  <p className="mt-0.5 text-[#1C1917]/90 leading-relaxed">
-                                    {sc.adUnfoldingNarrative}
-                                  </p>
-                                </div>
-                              ))}
-                            </div>
                           </div>
                         ))}
                       </div>

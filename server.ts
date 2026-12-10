@@ -256,6 +256,9 @@ async function startServer() {
       const defaultPd = matchedAd?.pds[1] || matchedAd?.pds[0];
       const pdLord = String(body.pdLord || defaultPd?.pdLord || 'Mercury');
 
+      const customAdPrompt =
+        typeof body.customAdPrompt === 'string' ? body.customAdPrompt : undefined;
+
       const blueprints = buildAllPromptBlueprints({
         natalCore: bundle.natalCore,
         houseStrength: bundle.houseStrengthAndStars,
@@ -266,6 +269,7 @@ async function startServer() {
         mdLord: matchedMd?.mdLord || mdLord,
         adLord: matchedAd?.adLord || adLord,
         pdLord,
+        customAdPrompt,
       });
 
       res.json({
@@ -402,7 +406,7 @@ async function startServer() {
     }
   });
 
-  // Execute Layer 2: MD Cache Generation (Gemini or Anthropic profile, with Age Bracket)
+  // Execute Layer 2: One-Time MD Cache Generation (Zero Moon Transits, Locked Per Profile + MD)
   app.post('/api/profiles/:personId/execute/md', async (req, res) => {
     try {
       const bundle = loadProfileBundle(req.params.personId);
@@ -410,7 +414,8 @@ async function startServer() {
       const modelProfile = validateModelProfile(body.modelProfile);
       const ageBracket = validateAgeBracket(body.ageFrom, body.ageTo);
       const mdLord = String(body.mdLord || 'Venus');
-      const includeNoMoonTransit = Boolean(body.includeNoMoonTransit);
+      const customPrompt =
+        typeof body.customPrompt === 'string' ? body.customPrompt.trim() : undefined;
 
       const matchedMd = bundle.dashaMasterTree.mahadashas.find(
         (m) => m.mdLord.toLowerCase() === mdLord.toLowerCase()
@@ -420,18 +425,14 @@ async function startServer() {
         return;
       }
 
-      let noMoonMacroTransit: string | undefined;
-      if (includeNoMoonTransit) {
-        const caches = listProfileCaches(bundle.profile.personId);
-        const matchingTransit = caches.transits.find(
-          (t) => t.mdLord.toLowerCase() === matchedMd.mdLord.toLowerCase()
-        );
-        if (matchingTransit) {
-          noMoonMacroTransit = readTransitBundle(
-            bundle.profile.personId,
-            matchingTransit.adKey
-          )?.noMoonMacro;
-        }
+      const existingMd = readMdCache(bundle.profile.personId, modelProfile, matchedMd.mdLord);
+      if (existingMd) {
+        res.status(409).json({
+          error: `MD Cache for ${matchedMd.mdLord} has already been created on the ${
+            modelProfile === 'anthropic' ? 'Anthropic Claude' : 'Gemini'
+          } profile and cannot be recreated.`,
+        });
+        return;
       }
 
       const built = buildMdGenerationPrompt({
@@ -442,7 +443,7 @@ async function startServer() {
         vargas: bundle.vargasCatalog,
         mdLord: matchedMd.mdLord,
         ageBracket,
-        noMoonMacroTransit,
+        customPrompt,
       });
 
       const { data, modelUsed } = await runProfileLlmJson<MdCacheArtifact>({
@@ -461,7 +462,7 @@ async function startServer() {
         mdSpan: `${matchedMd.startDate}..${matchedMd.endDate}`,
         ageBracket,
         generatedAt: new Date().toISOString(),
-        transitIncluded: Boolean(noMoonMacroTransit),
+        transitIncluded: false,
       };
 
       saveMdCache(bundle.profile.personId, artifact);
@@ -473,7 +474,7 @@ async function startServer() {
     }
   });
 
-  // Execute Layer 3: AD Cache Generation (Gemini or Anthropic profile, with Age Bracket + optional No-Moon Macro Transit)
+  // Execute Layer 3: One-Time AD Cache Generation (Always Excludes Moon Transits, Locked Per Profile + AD)
   app.post('/api/profiles/:personId/execute/ad', async (req, res) => {
     try {
       const bundle = loadProfileBundle(req.params.personId);
@@ -482,7 +483,8 @@ async function startServer() {
       const ageBracket = validateAgeBracket(body.ageFrom, body.ageTo);
       const mdLord = String(body.mdLord || 'Venus');
       const adLord = String(body.adLord || 'Saturn');
-      const includeNoMoonTransit = body.includeNoMoonTransit !== false;
+      const customPrompt =
+        typeof body.customPrompt === 'string' ? body.customPrompt.trim() : undefined;
 
       const matchedMd = bundle.dashaMasterTree.mahadashas.find(
         (m) => m.mdLord.toLowerCase() === mdLord.toLowerCase()
@@ -496,10 +498,30 @@ async function startServer() {
       }
 
       const mdCache = readMdCache(bundle.profile.personId, modelProfile, matchedMd.mdLord);
+      if (!mdCache) {
+        res.status(400).json({
+          error: `Create the one-time MD Cache for ${matchedMd.mdLord} first before firing its AD Cache.`,
+        });
+        return;
+      }
+
+      const existingAd = readAdCache(
+        bundle.profile.personId,
+        modelProfile,
+        matchedMd.mdLord,
+        matchedAd.adLord
+      );
+      if (existingAd) {
+        res.status(409).json({
+          error: `AD Cache for ${matchedMd.mdLord} > ${matchedAd.adLord} has already been created on the ${
+            modelProfile === 'anthropic' ? 'Anthropic Claude' : 'Gemini'
+          } profile and cannot be recreated.`,
+        });
+        return;
+      }
+
       const adKey = makeAdKey(matchedMd.mdLord, matchedAd.adLord);
-      const transitBundle = includeNoMoonTransit
-        ? readTransitBundle(bundle.profile.personId, adKey)
-        : null;
+      const transitBundle = readTransitBundle(bundle.profile.personId, adKey);
 
       const built = buildAdGenerationPrompt({
         natalCore: bundle.natalCore,
@@ -512,6 +534,7 @@ async function startServer() {
         ageBracket,
         mdCache,
         noMoonMacroTransit: transitBundle?.noMoonMacro,
+        customPrompt,
       });
 
       const { data, modelUsed } = await runProfileLlmJson<AdCacheArtifact>({
@@ -577,17 +600,24 @@ async function startServer() {
       const transitBundle = readTransitBundle(bundle.profile.personId, adKey);
       if (!transitBundle) {
         res.status(400).json({
-          error: `No Transit Bundle found for ${matchedMd.mdLord} > ${matchedAd.adLord}. Load Sample Transit or fetch chunked transits first so PD Moon triggers are grounded.`,
+          error: `No Transit Bundle found for ${matchedMd.mdLord} > ${matchedAd.adLord}. Load Sample Transit or fetch chunked transits first.`,
         });
         return;
       }
 
+      const mdCache = readMdCache(bundle.profile.personId, modelProfile, matchedMd.mdLord);
       const adCache = readAdCache(
         bundle.profile.personId,
         modelProfile,
         matchedMd.mdLord,
         matchedAd.adLord
       );
+      if (!mdCache || !adCache) {
+        res.status(400).json({
+          error: `Create both the one-time MD Cache (${matchedMd.mdLord}) and AD Cache (${matchedMd.mdLord} > ${matchedAd.adLord}) before PD Cache can generate Event Ledgers.`,
+        });
+        return;
+      }
 
       let pdsToRun = matchedAd.pds;
       if (pdScope === 'single' && targetPdIndex) {
@@ -709,7 +739,7 @@ async function startServer() {
               ),
               dateWindow: String(t.dateWindow || `${pdNode.startDate}..${pdNode.endDate}`),
               primaryTrigger: String(t.primaryTrigger || 'PAR / Gate Hit'),
-              lunarContext: String(t.lunarContext || 'Moon Restored'),
+              lunarContext: String(t.lunarContext || 'Moon Included (Tara / Chandra Bala)'),
               polarity,
               eventDescription: String(t.eventDescription || ''),
             };

@@ -130,9 +130,9 @@ export function buildMdGenerationPrompt(params: {
   vargas: VargasCatalogArtifact;
   mdLord: string;
   ageBracket: AgeBracket;
-  noMoonMacroTransit?: string;
+  customPrompt?: string;
 }): { systemInstruction: string; userPrompt: string; outputSchemaJson: string } {
-  const { natalCore, houseStrength, balas, dashaTree, vargas, mdLord, ageBracket, noMoonMacroTransit } =
+  const { natalCore, houseStrength, balas, dashaTree, vargas, mdLord, ageBracket, customPrompt } =
     params;
 
   const targetMd =
@@ -146,11 +146,7 @@ export function buildMdGenerationPrompt(params: {
   const systemInstruction = [
     `You are the Lifeline Layer-2 Mahadasha (MD) Promise Engine.`,
     `CRITICAL RULES:`,
-    `1. NATAL-FIRST / NO MOON TRANSITS: Base the MD baseline strictly on static Natal Blueprint + Vimshottari MD Lordship/Placement/Drishti/Dispositor/Vargas/Strength. ${
-      noMoonMacroTransit
-        ? 'An optional Moon-stripped macro slow-planet overlay is included solely for broad thematic seasoning—NEVER inject Moon transits.'
-        : 'Do NOT invent or assume Gochara transits.'
-    }`,
+    `1. NATAL-ONLY & NO MOON TRANSITS: Base the MD Cache strictly on static Natal Blueprint + Vimshottari MD Lordship/Placement/Drishti/Dispositor/Vargas/Strength. Moon transits and Gochara transits are NEVER included in MD Cache.`,
     `2. ZERO PII: Never mention or infer name, exact date of birth, city, or personal identity.`,
     `3. AGE BRACKET CALIBRATION: Calibrate likelihood, life-stage plausibility, and scenario weighting to the Age Bracket ${ageBracket.from}–${ageBracket.to} years provided for this MD Cache, while still populating EVERY scenario branch cleanly because private status is unknown.`,
     `4. EXHAUSTIVE 7-DOMAIN / 27-SCENARIO COVERAGE: Return valid JSON containing ALL 7 domains and ALL ${totalScenarios} Scenario IDs (S1.1 through S7.4). Never skip a scenario even if dormant—explicitly label dormant branches.`,
@@ -158,7 +154,7 @@ export function buildMdGenerationPrompt(params: {
   ].join('\n');
 
   const userPromptParts = [
-    `### TASK: GENERATE LAYER-2 MAHADASHA (MD) CACHE`,
+    `### TASK: GENERATE ONE-TIME LAYER-2 MAHADASHA (MD) CACHE`,
     `Target Mahadasha: ${targetMd?.mdLord || mdLord} MD (${targetMd?.startDate || ''}..${targetMd?.endDate || ''}, ${targetMd?.days || 0} days)`,
     `Age Bracket For This MD: ${ageBracket.from} to ${ageBracket.to} years`,
     ``,
@@ -169,12 +165,8 @@ export function buildMdGenerationPrompt(params: {
     compactNatal,
   ];
 
-  if (noMoonMacroTransit) {
-    userPromptParts.push(
-      ``,
-      `### OPTIONAL MACRO TRANSIT SUMMARY (MOON STRIPPED)`,
-      noMoonMacroTransit.slice(0, 28000)
-    );
+  if (customPrompt && customPrompt.trim()) {
+    userPromptParts.push(``, `### USER MD PROMPT FOCUS`, customPrompt.trim());
   }
 
   const outputSchemaJson = JSON.stringify(
@@ -184,7 +176,7 @@ export function buildMdGenerationPrompt(params: {
       mdLord: targetMd?.mdLord || mdLord,
       mdSpan: `${targetMd?.startDate || ''}..${targetMd?.endDate || ''}`,
       ageBracket,
-      transitIncluded: Boolean(noMoonMacroTransit),
+      transitIncluded: false,
       mdLordProfile: {
         d1Placement: 'string',
         ownsHouses: ['L6', 'L11'],
@@ -240,6 +232,7 @@ export function buildAdGenerationPrompt(params: {
   ageBracket: AgeBracket;
   mdCache: MdCacheArtifact | null;
   noMoonMacroTransit?: string;
+  customPrompt?: string;
 }): { systemInstruction: string; userPrompt: string; outputSchemaJson: string } {
   const {
     natalCore,
@@ -252,6 +245,7 @@ export function buildAdGenerationPrompt(params: {
     ageBracket,
     mdCache,
     noMoonMacroTransit,
+    customPrompt,
   } = params;
 
   const targetMd =
@@ -267,10 +261,10 @@ export function buildAdGenerationPrompt(params: {
   const systemInstruction = [
     `You are the Lifeline Layer-3 Antardasha (AD) Unfolding & Non-Moon Macro Correlation Engine.`,
     `CRITICAL RULES:`,
-    `1. NO MOON TRANSITS: Moon transits are intentionally omitted at the multi-year AD layer so the entire AD fits cleanly inside the prompt boundary. ${
+    `1. NO MOON TRANSITS: Moon transits are ALWAYS excluded at the AD layer so the entire multi-year AD fits cleanly inside the prompt boundary. ${
       noMoonMacroTransit
-        ? 'Correlate the Moon-stripped macro transits (Jupiter, Saturn, Rahu/Ketu, Double Transits, Ingress/STA) with the AD natal promise.'
-        : 'Base this AD Cache strictly on natal MD+AD promise (Zero Transits).'
+        ? 'Correlate the Moon-stripped macro transits (Jupiter, Saturn, Rahu/Ketu, Sun, Mars, Mercury, Venus, Double Transits, Ingress/STA) with the AD natal promise.'
+        : 'Base this AD Cache strictly on natal MD+AD promise (Zero Moon Transits).'
     }`,
     `2. INHERIT CORRIDOR IDS: Link every scenario across ALL 7 domains & ${totalScenarios} scenarios back to its parent MD Corridor_ID and classify AD activationState: Peak_Trigger | Opening | Mixed_Tension | Blocked | Dormant.`,
     `3. COMPUTE ADCHAMBER & FULL AD CAPABILITY: Evaluate ${targetAd?.adLord || adLord} both where it sits AND across houses it rules, aspects, joins, and activates in Vargas relative to ${targetMd?.mdLord || mdLord} (5/9, 3/11, 6/8, 2/12 axis).`,
@@ -282,7 +276,7 @@ export function buildAdGenerationPrompt(params: {
     : `{{LAYER_2_MD_CACHE_JSON_FOR_${(targetMd?.mdLord || mdLord).toUpperCase()}}}`;
 
   const userPromptParts = [
-    `### TASK: GENERATE LAYER-3 ANTARDASHA (AD) CACHE`,
+    `### TASK: GENERATE ONE-TIME LAYER-3 ANTARDASHA (AD) CACHE`,
     `Parent Mahadasha: ${targetMd?.mdLord || mdLord} (${targetMd?.startDate || ''}..${targetMd?.endDate || ''})`,
     `Target Antardasha: ${targetMd?.mdLord || mdLord} > ${targetAd?.adLord || adLord} (${targetAd?.startDate || ''}..${targetAd?.endDate || ''}, ${targetAd?.days || 0} days)`,
     `Age Bracket For This AD: ${ageBracket.from} to ${ageBracket.to} years`,
@@ -301,6 +295,10 @@ export function buildAdGenerationPrompt(params: {
       .map((p) => `  - PD #${p.index}: ${p.mdLord} > ${p.adLord} > ${p.pdLord} | ${p.startDate}..${p.endDate} (${p.days}d)`)
       .join('\n'),
   ];
+
+  if (customPrompt && customPrompt.trim()) {
+    userPromptParts.push(``, `### USER AD PROMPT FOCUS`, customPrompt.trim());
+  }
 
   if (noMoonMacroTransit) {
     userPromptParts.push(
@@ -399,17 +397,17 @@ export function buildPdLedgerPrompt(params: {
     adCache?.domains.find((d) => d.domainId === domain.id)?.scenarios || [];
 
   const systemInstruction = [
-    `You are the Lifeline Layer-4/5 Per-Domain Event-Trigger Ledger Engine for [${domain.name.toUpperCase()}] (${domain.id}.json).`,
+    `You are the Lifeline Layer-4/5 Per-Domain PD Event-Trigger Ledger Engine for [${domain.name.toUpperCase()}] (${domain.id}.json).`,
     `ARCHITECTURAL DESIGN RULES:`,
-    `1. SINGLE-DOMAIN DEDICATED LEDGER: Generate event triggers STRICTLY for domainId="${domain.id}" (${domain.name}) and its scenarios (${domain.scenarios.map((s) => s.id).join(', ')}) so this standalone JSON ledger file can be consumed directly by downstream Private & Public LLMs.`,
-    `2. MOON RESTORATION AT PD LEVEL: Multi-year MD/AD layers stripped Moon transits. NOW in this ${pdNode.days}-day PD (${pdNode.pdLord}), Moon transits ARE RESTORED ([LUNAR], Tara Bala T1–T9, Chandra Bala, Chandrashtama, PAR Moon<->..., and G1/G2/G3 MoonStar & Moon7thAsp Gate hits).`,
+    `1. SINGLE-DOMAIN DEDICATED EVENT LEDGER: PD Cache is the layer that creates the actionable Event Ledgers. Generate event triggers STRICTLY for domainId="${domain.id}" (${domain.name}) and its scenarios (${domain.scenarios.map((s) => s.id).join(', ')}) so this standalone JSON ledger file can be consumed cleanly by downstream Private & Public LLMs.`,
+    `2. MOON TRANSITS ALWAYS INCLUDED AT PD LEVEL: Multi-year MD Cache and AD Cache always exclude Moon transits. NOW in PD Cache (${pdNode.days}-day ${pdNode.pdLord} PD), Moon transits ARE ALWAYS INCLUDED ([LUNAR], Tara Bala T1–T9, Chandra Bala, Chandrashtama, PAR Moon<->..., and G1/G2/G3 MoonStar & Moon7thAsp Gate hits) to pinpoint exact trigger dates.`,
     `3. PD FULL NATAL CAPABILITY (BEYOND WHERE PD SITS): Evaluate ${pdNode.pdLord} across EVERY house it owns (L#/M#), aspects via Drishti, shares via conjunction, anchors via Nakshatra dispositor & G1/G2/G3 gates, and activates across ${domain.vargas.join(', ')}.`,
-    `4. PRIMARY DATE TRIGGERS & COMPREHENSIVE DOMAIN DENSITY: Prioritize PAR exchanges and G1/G2/G3 Gate hits combined with SD transitions, Planetary Ingresses, STA stations, and Chandra Bala shifts to emit 15–30 concrete dated EventTriggerEntry objects covering ALL scenarios in ${domain.id} (${domain.scenarios.map((s) => s.id).join(', ')}) across this PD.`,
-    `5. ZERO PII & HONEST GROUNDING: Every dateWindow MUST fall inside or overlap ${pdNode.startDate}..${pdNode.endDate} based on real triggers in the transit slice.`,
+    `4. PRIMARY DATE TRIGGERS & COMPREHENSIVE DOMAIN DENSITY: Prioritize PAR Moon<->... exchanges and G1/G2/G3 Gate hits combined with SD transitions, Planetary Ingresses, STA stations, and Chandra Bala shifts to emit 15–30 concrete dated EventTriggerEntry objects covering ALL scenarios in ${domain.id} (${domain.scenarios.map((s) => s.id).join(', ')}) across this PD.`,
+    `5. ZERO PII & HONEST GROUNDING: Every dateWindow MUST fall inside or overlap ${pdNode.startDate}..${pdNode.endDate} based on real triggers in the Moon-included PD transit slice.`,
   ].join('\n');
 
   const userPrompt = [
-    `### TASK: GENERATE DOMAIN LEDGER SLICE FOR "${domain.id}.json" — PD #${pdNode.index}`,
+    `### TASK: GENERATE DOMAIN EVENT LEDGER SLICE FOR "${domain.id}.json" — PD #${pdNode.index}`,
     `Dasha Slice: ${mdLord} MD > ${adLord} AD > ${pdNode.pdLord} PD`,
     `PD Date Window: ${pdNode.startDate}..${pdNode.endDate} (${pdNode.days} days)`,
     `Target Domain: ${domain.name} (${domain.id}) | Relevant Houses: ${domain.houses.join(', ')} | Vargas: ${domain.vargas.join(', ')} | Karakas: ${domain.karakas.join(', ')}`,
@@ -439,10 +437,10 @@ export function buildPdLedgerPrompt(params: {
     `### NATAL BLUEPRINT SLICE (DOMAIN VARGAS: ${domainVargas.join(', ')})`,
     compactNatal,
     ``,
-    `### AD MACRO TRANSITS (NO MOON — CONTEXT FOR SLOW PLANETS & DOUBLE TRANSIT)`,
+    `### AD MACRO TRANSITS (NO MOON — SLOW PLANETS & DOUBLE TRANSIT CONTEXT)`,
     adMacroNoMoonSummary || 'Use slow planets inside PD slice below.',
     ``,
-    `### PD MICRO TRANSIT SLICE (WITH FULL MOON, PAR, G1-G3 GATES & TRIGGER WINDOWS)`,
+    `### PD TRANSIT SLICE (FULL MOON INCLUDED: [LUNAR], PAR Moon<->..., G1-G3 GATES & TRIGGER WINDOWS)`,
     pdTransitWithMoon.slice(0, 62000),
     ``,
     `### REQUIRED JSON OUTPUT FORMAT (FOR ${domain.id}.json)`,
@@ -491,7 +489,7 @@ export function buildPdLedgerPrompt(params: {
             scenarioId: domain.scenarios.map((s) => s.id).join(' | '),
             corridorId: 'string',
             dateWindow: 'YYYY-MM-DD..YYYY-MM-DD',
-            primaryTrigger: 'PAR / Gate G1-G3 / Ingress / STA / SD',
+            primaryTrigger: 'PAR Moon<->... / Gate G1-G3 / Ingress / STA / SD',
             lunarContext: 'Tara Bala + Chandra Bala',
             polarity: 'Supportive | Breakthrough | Mixed | Caution | Friction',
             eventDescription: 'string',
@@ -675,9 +673,20 @@ export function buildAllPromptBlueprints(params: {
   mdLord: string;
   adLord: string;
   pdLord: string;
+  customAdPrompt?: string;
 }): PromptBlueprintPreview[] {
-  const { natalCore, houseStrength, balas, dashaTree, vargas, ageBracket, mdLord, adLord, pdLord } =
-    params;
+  const {
+    natalCore,
+    houseStrength,
+    balas,
+    dashaTree,
+    vargas,
+    ageBracket,
+    mdLord,
+    adLord,
+    pdLord,
+    customAdPrompt,
+  } = params;
 
   const targetMd =
     dashaTree.mahadashas.find((m) => m.mdLord.toLowerCase() === mdLord.toLowerCase()) ||
@@ -716,8 +725,9 @@ export function buildAllPromptBlueprints(params: {
     adLord: targetAd?.adLord || adLord,
     ageBracket,
     mdCache: null,
+    customPrompt: customAdPrompt,
     noMoonMacroTransit:
-      '{{AD_MACRO_TRANSITS_NO_MOON_STREAM — Moon [LUNAR], PAR Moon<->..., MoonSit & MoonStar stripped to fit multi-year AD cleanly}}',
+      '{{AD_MACRO_TRANSITS_NO_MOON_STREAM — Moon [LUNAR], PAR Moon<->..., MoonSit & MoonStar stripped}}',
   });
 
   const sampleDomain = LIFELINE_DOMAINS[0];
@@ -809,7 +819,7 @@ export function buildAllPromptBlueprints(params: {
       layer: 'MD',
       title: '01. Mahadasha (MD) Cache Prompt',
       subtitle: 'One-time natal + age-bracket promise matrix across all 7 domains & 27 scenarios.',
-      transitPolicy: 'ZERO / NO-MOON TRANSIT — Pure Natal Blueprint + Age Bracket Calibration',
+      transitPolicy: 'ZERO TRANSITS / NO MOON — Pure Natal Blueprint + Age Bracket Calibration',
       targetWindowLabel: `${targetMd?.mdLord || mdLord} MD (${targetMd?.startDate || ''}..${targetMd?.endDate || ''})`,
       systemInstruction: mdBuilt.systemInstruction,
       userPrompt: mdBuilt.userPrompt,
@@ -819,7 +829,7 @@ export function buildAllPromptBlueprints(params: {
     {
       layer: 'AD',
       title: '02. Antardasha (AD) Cache Prompt',
-      subtitle: 'AD unfolding & ADCHAMBER correlated against Moon-stripped AD macro transits.',
+      subtitle: 'One-time AD unfolding & ADCHAMBER correlated against Moon-stripped AD macro transits.',
       transitPolicy: 'NO MOON TRANSITS — Slow/Fast Macro Transits Only (Fits 3.5-Yr AD Window)',
       targetWindowLabel: `${targetMd?.mdLord || mdLord} > ${targetAd?.adLord || adLord} (${targetAd?.startDate || ''}..${targetAd?.endDate || ''})`,
       systemInstruction: adBuilt.systemInstruction,
@@ -830,8 +840,8 @@ export function buildAllPromptBlueprints(params: {
     {
       layer: 'PD',
       title: '03. Per-Domain PD Event Ledger Prompt',
-      subtitle: 'Builds 7 standalone domain ledger files (career.json, relationships.json, etc.) across all PDs.',
-      transitPolicy: 'FULL MOON RESTORED — Per-Domain Output (e.g., career.json) Across PDs',
+      subtitle: 'PD Cache includes Moon transits and emits 7 standalone Event Ledger files (career.json, relationships.json, etc.).',
+      transitPolicy: 'FULL MOON INCLUDED — Moon + Non-Moon Triggers Across All PDs',
       targetWindowLabel: `${sampleDomain.id}.json (${targetMd?.mdLord || mdLord} > ${targetAd?.adLord || adLord} > ${targetPd.pdLord})`,
       systemInstruction: pdBuilt.systemInstruction,
       userPrompt: pdBuilt.userPrompt,

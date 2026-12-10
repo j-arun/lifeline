@@ -96,10 +96,11 @@ export const PromptBlueprintStudio: React.FC<PromptBlueprintStudioProps> = ({
           <p className="text-sm text-[#57534E] max-w-3xl leading-relaxed">
             Inspect the exact instructions and schemas used by both the{' '}
             <span className="font-mono text-[#1C1917]">Gemini</span> and{' '}
-            <span className="font-mono text-[#1C1917]">Anthropic</span> profiles for{' '}
-            <span className="font-mono text-[#1C1917]">{bundle.profile.personId}</span>. MD/AD strip
-            Moon transits to fit multi-year windows cleanly; PD restores Moon transits across all 9
-            PDs; Q&amp;A scans the entire AD Event-Trigger Ledger.
+            <span className="font-mono text-[#1C1917]">Anthropic Claude</span> profiles for{' '}
+            <span className="font-mono text-[#1C1917]">{bundle.profile.personId}</span>. MD Cache and
+            AD Cache always exclude Moon transits to fit multi-year windows cleanly; PD Cache always
+            includes Moon transits to emit the 7 standalone Event Ledger files; Q&amp;A scans the
+            matched domain ledger.
           </p>
         </div>
 
@@ -331,14 +332,14 @@ export const PromptBlueprintStudio: React.FC<PromptBlueprintStudioProps> = ({
         <Layers className="w-5 h-5 text-[#1E3A8A] shrink-0 mt-0.5" />
         <div className="space-y-1 text-xs text-[#57534E] leading-relaxed">
           <p className="font-semibold text-[#1C1917]">
-            Moon Stripping vs. Full PD Moon Restoration
+            MD/AD Exclude Moon · PD Event Ledgers Always Include Moon
           </p>
           <p>
             Multi-year AD transits are fetched in ≤12-month chunks and stripped of{' '}
-            <span className="font-mono text-[#1C1917]">[LUNAR]</span> and Moon triggers so they fit
-            inside one AD macro prompt. Inside the PD layer, Moon transits + full PD natal capability
-            (even houses where the PD lord is not sitting) run across all PDs in the AD to populate
-            the Downstream Q&amp;A Event-Trigger Ledger.
+            <span className="font-mono text-[#1C1917]">[LUNAR]</span> and Moon triggers so MD Cache
+            and AD Cache always exclude Moon transits. One-time MD and AD Caches lock per profile,
+            while PD Cache restores full Moon transits to generate the 7 standalone Event Ledger
+            JSON files for Downstream Q&amp;A.
           </p>
         </div>
       </div>
