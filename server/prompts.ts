@@ -570,7 +570,7 @@ export function buildConsolidatedPdDomainFallbackPrompt(params: {
     `1. SINGLE-DOMAIN DEDICATED EVENT LEDGER: Generate event triggers STRICTLY for domainId="${domain.id}" (${domain.name}) covering scenarios (${domain.scenarios.map((s) => s.id).join(', ')}).`,
     `2. MOON TRANSITS ALWAYS INCLUDED AT PD LEVEL: Moon transits ([LUNAR], Tara Bala T1-T9, Chandra Bala, Chandrashtama, PAR Moon<->..., G1/G2/G3 Gates) ARE INCLUDED for each PD slice below.`,
     `3. FULL NATAL CAPABILITY PER PD LORD: Evaluate each PD lord across houses owned, Drishti, conjunctions, dispositors, and ${domain.vargas.join(', ')}.`,
-    `4. BALANCED EVENT DENSITY ACROSS ALL INCLUDED PDs: Emit 8-15 concrete dated EventTriggerEntry items per included PD covering all applicable scenarios without truncating JSON.`,
+    `4. BALANCED EVENT DENSITY ACROSS ALL ${pdsWithSlices.length} INCLUDED PDs: Emit 8-15 concrete dated EventTriggerEntry items FOR EACH of the ${pdsWithSlices.length} PDs (${pdsWithSlices.map((x) => `#${x.pdNode.index} ${x.pdNode.pdLord}`).join(', ')}) covering all applicable scenarios. Do NOT stop after the first PD (${pdsWithSlices[0]?.pdNode.pdLord || 'Saturn'}).`,
     `5. ZERO PII & EXACT PD INDEXING: Every trigger must include accurate pdIndex, pdLord, and dateWindow inside its PD span.`,
   ].join('\n');
 
@@ -596,6 +596,20 @@ export function buildConsolidatedPdDomainFallbackPrompt(params: {
     )
     .join('\n\n');
 
+  const sampleTriggers = pdsWithSlices.slice(0, 2).map(({ pdNode }) => ({
+    triggerId: `PD${pdNode.index}-${domain.id.slice(0, 3).toUpperCase()}-001`,
+    pdIndex: pdNode.index,
+    pdLord: pdNode.pdLord,
+    domainId: domain.id,
+    scenarioId: domain.scenarios[0]?.id || 'S1.1',
+    corridorId: `${mdLord.slice(0, 3).toUpperCase()}-${adLord.slice(0, 3).toUpperCase()}-${domain.id.slice(0, 3).toUpperCase()}`,
+    dateWindow: `${pdNode.startDate}..${pdNode.endDate}`,
+    primaryTrigger: 'GATE_G2 + PAR Moon<->Jupiter',
+    lunarContext: 'Sampat T2 | CB:Fav',
+    polarity: 'Supportive | Breakthrough | Mixed | Caution | Friction',
+    eventDescription: `Concrete 2-line event trigger strictly for ${domain.name} during ${pdNode.pdLord} PD in this date window.`,
+  }));
+
   const outputSchemaObj = {
     domainId: domain.id,
     pdsProcessed: pdsWithSlices.map(({ pdNode }) => ({
@@ -604,21 +618,7 @@ export function buildConsolidatedPdDomainFallbackPrompt(params: {
       pdSpan: `${pdNode.startDate}..${pdNode.endDate}`,
       pdCapabilitySummary: `2-line capability summary for ${pdNode.pdLord} PD in ${domain.name}.`,
     })),
-    triggers: [
-      {
-        triggerId: `PD${pdsWithSlices[0]?.pdNode.index || 1}-${domain.id.slice(0, 3).toUpperCase()}-001`,
-        pdIndex: pdsWithSlices[0]?.pdNode.index || 1,
-        pdLord: pdsWithSlices[0]?.pdNode.pdLord || 'Mercury',
-        domainId: domain.id,
-        scenarioId: domain.scenarios[0]?.id || 'S1.1',
-        corridorId: `${mdLord.slice(0, 3).toUpperCase()}-${adLord.slice(0, 3).toUpperCase()}-${domain.id.slice(0, 3).toUpperCase()}`,
-        dateWindow: `${pdsWithSlices[0]?.pdNode.startDate || ''}..${pdsWithSlices[0]?.pdNode.endDate || ''}`,
-        primaryTrigger: 'GATE_G2 + PAR Moon<->Jupiter',
-        lunarContext: 'Sampat T2 | CB:Fav',
-        polarity: 'Supportive | Breakthrough | Mixed | Caution | Friction',
-        eventDescription: `Concrete 2-line event trigger strictly for ${domain.name} in this date window.`,
-      },
-    ],
+    triggers: sampleTriggers,
   };
 
   const outputSchemaJson = JSON.stringify(outputSchemaObj, null, 2);

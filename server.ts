@@ -4,11 +4,13 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import type {
   AdCacheArtifact,
+  AdNode,
   DomainId,
   EventTriggerEntry,
   MdCacheArtifact,
   ModelProfileId,
   PdDomainLedgerArtifact,
+  PdNode,
   TransitBundleMetadata,
 } from './src/shared/lifeline.ts';
 import { LIFELINE_DOMAINS } from './src/shared/lifeline.ts';
@@ -94,6 +96,14 @@ function validateAgeBracket(ageFromRaw: unknown, ageToRaw: unknown) {
     throw new Error('Enter a valid approximate Age Bracket (e.g., 48 to 52) for cache generation.');
   }
   return { from, to };
+}
+
+function getExpectedOverlappingPds(matchedAd: AdNode, rawMerged: string): PdNode[] {
+  const overlapPds = matchedAd.pds.filter((p) => {
+    const slice = extractPdTransitSlice(rawMerged, p.startDate, p.endDate, true);
+    return slice.overlappingMonths.length > 0;
+  });
+  return overlapPds.length > 0 ? overlapPds : matchedAd.pds;
 }
 
 async function startServer() {
@@ -242,7 +252,26 @@ async function startServer() {
   app.get('/api/profiles/:personId/caches', (req, res) => {
     try {
       const caches = listProfileCaches(req.params.personId);
-      res.json(caches);
+      const overlappingPdMap: Record<string, number[]> = {};
+      if (caches.transits.length > 0) {
+        const bundle = loadProfileBundle(req.params.personId);
+        for (const t of caches.transits) {
+          const tb = readTransitBundle(req.params.personId, t.adKey);
+          if (!tb) continue;
+          const matchedMd = bundle.dashaMasterTree.mahadashas.find(
+            (m) => m.mdLord.toLowerCase() === t.mdLord.toLowerCase()
+          );
+          const matchedAd = matchedMd?.ads.find(
+            (a) => a.adLord.toLowerCase() === t.adLord.toLowerCase()
+          );
+          if (matchedAd) {
+            overlappingPdMap[t.adKey] = getExpectedOverlappingPds(matchedAd, tb.rawMerged).map(
+              (p) => p.index
+            );
+          }
+        }
+      }
+      res.json({ ...caches, overlappingPdMap });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to list caches.' });
     }
@@ -677,7 +706,7 @@ async function startServer() {
       const mdLord = String(body.mdLord || 'Venus');
       const adLord = String(body.adLord || 'Saturn');
       const domainId = String(body.domainId || 'career') as DomainId;
-      const pdScope = body.pdScope === 'single' ? 'single' : 'all';
+      const pdScope = body.pdScope === 'all' ? 'all' : 'single';
       const targetPdIndex = body.pdIndex ? Number(body.pdIndex) : null;
 
       const domainDef = LIFELINE_DOMAINS.find((d) => d.id === domainId);
@@ -718,31 +747,7 @@ async function startServer() {
         return;
       }
 
-      let pdsToRun = matchedAd.pds;
-      if (pdScope === 'single' && targetPdIndex) {
-        pdsToRun = matchedAd.pds.filter((p) => p.index === targetPdIndex);
-      } else {
-        const overlapPds = matchedAd.pds.filter((p) => {
-          const slice = extractPdTransitSlice(
-            transitBundle.rawMerged,
-            p.startDate,
-            p.endDate,
-            true
-          );
-          return slice.overlappingMonths.length > 0;
-        });
-        if (overlapPds.length > 0) {
-          pdsToRun = overlapPds;
-        }
-      }
-
-      if (pdsToRun.length === 0) {
-        res.status(400).json({
-          error: 'No PD slices matched the selected scope or uploaded transit window.',
-        });
-        return;
-      }
-
+      const expectedPds = getExpectedOverlappingPds(matchedAd, transitBundle.rawMerged);
       const existingLedger = readPdDomainLedger(
         bundle.profile.personId,
         modelProfile,
@@ -750,6 +755,38 @@ async function startServer() {
         matchedAd.adLord,
         domainDef.id
       );
+      const existingPdIndices = new Set(
+        (existingLedger?.pdsProcessed || []).map((p) => p.pdIndex)
+      );
+
+      let pdsToRun: PdNode[] = [];
+      if (pdScope === 'single') {
+        const targetPd = targetPdIndex
+          ? matchedAd.pds.find((p) => p.index === targetPdIndex)
+          : matchedAd.pds[0];
+        if (!targetPd) {
+          res.status(400).json({ error: 'Selected PD slice was not found inside this AD.' });
+          return;
+        }
+        if (existingPdIndices.has(targetPd.index)) {
+          res.status(409).json({
+            error: `PD #${targetPd.index} (${targetPd.pdLord}) inside "${domainDef.id}.json" has already been created on the ${
+              modelProfile === 'anthropic' ? 'Anthropic Claude' : 'Gemini'
+            } profile and is locked.`,
+          });
+          return;
+        }
+        pdsToRun = [targetPd];
+      } else {
+        const remainingPds = expectedPds.filter((p) => !existingPdIndices.has(p.index));
+        if (remainingPds.length === 0) {
+          res.status(409).json({
+            error: `PD Event Ledger "${domainDef.id}.json" for ${matchedMd.mdLord} > ${matchedAd.adLord} has already been created across all ${expectedPds.length} overlapping PDs and is locked.`,
+          });
+          return;
+        }
+        pdsToRun = remainingPds;
+      }
 
       const processedMap = new Map<
         number,
@@ -763,7 +800,7 @@ async function startServer() {
       >();
       let mergedTriggers: EventTriggerEntry[] = [];
 
-      if (pdScope === 'single' && existingLedger) {
+      if (existingLedger) {
         for (const p of existingLedger.pdsProcessed) processedMap.set(p.pdIndex, p);
         mergedTriggers = existingLedger.triggers.filter(
           (t) => !pdsToRun.some((p) => p.index === t.pdIndex)
@@ -909,6 +946,15 @@ async function startServer() {
       if (layer === 'MD') {
         const ageBracket = validateAgeBracket(body.ageFrom ?? 42, body.ageTo ?? 62);
         const existingMd = readMdCache(bundle.profile.personId, modelProfile, matchedMd.mdLord);
+        if (existingMd) {
+          res.status(409).json({
+            error: `MD Cache for ${matchedMd.mdLord} has already been created on the ${
+              modelProfile === 'anthropic' ? 'Anthropic Claude' : 'Gemini'
+            } profile and is locked. Consolidated Prompt / Fallback is disabled.`,
+            alreadyLocked: true,
+          });
+          return;
+        }
         const built = buildMdGenerationPrompt({
           natalCore: bundle.natalCore,
           houseStrength: bundle.houseStrengthAndStars,
@@ -927,7 +973,7 @@ async function startServer() {
           consolidatedPrompt,
           charCount: consolidatedPrompt.length,
           estimatedTokens: Math.ceil(consolidatedPrompt.length / 4),
-          alreadyLocked: Boolean(existingMd),
+          alreadyLocked: false,
           transitInfo: {
             included: false,
             moonIncluded: false,
@@ -968,6 +1014,15 @@ async function startServer() {
           matchedMd.mdLord,
           matchedAd.adLord
         );
+        if (existingAd) {
+          res.status(409).json({
+            error: `AD Cache for ${matchedMd.mdLord} > ${matchedAd.adLord} has already been created on the ${
+              modelProfile === 'anthropic' ? 'Anthropic Claude' : 'Gemini'
+            } profile and is locked. Consolidated Prompt / Fallback is disabled.`,
+            alreadyLocked: true,
+          });
+          return;
+        }
 
         const built = buildAdGenerationPrompt({
           natalCore: bundle.natalCore,
@@ -990,7 +1045,7 @@ async function startServer() {
           consolidatedPrompt,
           charCount: consolidatedPrompt.length,
           estimatedTokens: Math.ceil(consolidatedPrompt.length / 4),
-          alreadyLocked: Boolean(existingAd),
+          alreadyLocked: false,
           transitInfo: {
             included: true,
             moonIncluded: false,
@@ -1026,6 +1081,17 @@ async function startServer() {
         return;
       }
 
+      const existingLedger = readPdDomainLedger(
+        bundle.profile.personId,
+        modelProfile,
+        matchedMd.mdLord,
+        matchedAd.adLord,
+        domainDef.id
+      );
+      const existingPdIndices = new Set(
+        (existingLedger?.pdsProcessed || []).map((p) => p.pdIndex)
+      );
+
       const pdScope: 'single' | 'all' = body.pdScope === 'all' ? 'all' : 'single';
       const targetPdIndex = body.pdIndex ? Number(body.pdIndex) : matchedAd.pds[0]?.index || 1;
       const adMacroNoMoonSummary = transitBundle.noMoonMacro.slice(0, 10000);
@@ -1035,6 +1101,13 @@ async function startServer() {
           matchedAd.pds.find((p) => p.index === targetPdIndex) || matchedAd.pds[0];
         if (!pdNode) {
           res.status(400).json({ error: 'No PD slice found inside selected AD.' });
+          return;
+        }
+        if (existingPdIndices.has(pdNode.index)) {
+          res.status(409).json({
+            error: `PD #${pdNode.index} (${pdNode.pdLord}) inside "${domainDef.id}.json" has already been created and is locked.`,
+            alreadyLocked: true,
+          });
           return;
         }
         const pdSlice = extractPdTransitSlice(
@@ -1080,18 +1153,15 @@ async function startServer() {
         return;
       }
 
-      // pdScope === 'all': Consolidated single-domain across overlapping PDs
-      let pdsToInclude = matchedAd.pds.filter((p) => {
-        const slice = extractPdTransitSlice(
-          transitBundle.rawMerged,
-          p.startDate,
-          p.endDate,
-          true
-        );
-        return slice.overlappingMonths.length > 0;
-      });
+      // pdScope === 'all': Consolidated single-domain across remaining unlocked overlapping PDs
+      const expectedPds = getExpectedOverlappingPds(matchedAd, transitBundle.rawMerged);
+      const pdsToInclude = expectedPds.filter((p) => !existingPdIndices.has(p.index));
       if (pdsToInclude.length === 0) {
-        pdsToInclude = matchedAd.pds;
+        res.status(409).json({
+          error: `PD Event Ledger "${domainDef.id}.json" for ${matchedMd.mdLord} > ${matchedAd.adLord} has already been created across all ${expectedPds.length} overlapping PDs and is locked.`,
+          alreadyLocked: true,
+        });
+        return;
       }
 
       const pdsWithSlices = pdsToInclude.map((pdNode) => ({
@@ -1120,7 +1190,10 @@ async function startServer() {
 
       res.json({
         layer: 'PD',
-        targetLabel: `${domainDef.id}.json · All ${pdsToInclude.length} Overlapping PDs in ${matchedMd.mdLord} > ${matchedAd.adLord}`,
+        targetLabel:
+          pdsToInclude.length < expectedPds.length
+            ? `${domainDef.id}.json · Remaining ${pdsToInclude.length} of ${expectedPds.length} Overlapping PDs in ${matchedMd.mdLord} > ${matchedAd.adLord}`
+            : `${domainDef.id}.json · All ${pdsToInclude.length} Overlapping PDs in ${matchedMd.mdLord} > ${matchedAd.adLord}`,
         consolidatedPrompt,
         charCount: consolidatedPrompt.length,
         estimatedTokens: Math.ceil(consolidatedPrompt.length / 4),
@@ -1148,7 +1221,7 @@ async function startServer() {
   });
 
   // Manual Fallback Step 2: Parse pasted LLM JSON response, verify & create cache/ledger on disk
-  app.post('/api/profiles/:personId/fallback/import', (req, res) => {
+  app.post('/api/profiles/:personId/fallback/import', async (req, res) => {
     try {
       const bundle = loadProfileBundle(req.params.personId);
       const body = req.body || {};
@@ -1489,6 +1562,42 @@ async function startServer() {
         matchedAd.adLord,
         domainDef.id
       );
+      const existingPdIndices = new Set(
+        (existingLedger?.pdsProcessed || []).map((p) => p.pdIndex)
+      );
+
+      const adKeyForTransit = makeAdKey(matchedMd.mdLord, matchedAd.adLord);
+      const transitBundle =
+        readTransitBundle(bundle.profile.personId, adKeyForTransit) ||
+        (await ensureTransitBundleInBackground({
+          bundle,
+          mdLord: matchedMd.mdLord,
+          adLord: matchedAd.adLord,
+        }));
+      const expectedPds = getExpectedOverlappingPds(matchedAd, transitBundle.rawMerged);
+
+      if (pdScope === 'single') {
+        if (!fallbackPdNode) {
+          res.status(400).json({ error: 'Selected PD slice was not found inside this AD.' });
+          return;
+        }
+        if (existingPdIndices.has(fallbackPdNode.index)) {
+          res.status(409).json({
+            error: `PD #${fallbackPdNode.index} (${fallbackPdNode.pdLord}) inside "${domainDef.id}.json" has already been created on the ${
+              modelProfile === 'anthropic' ? 'Anthropic Claude' : 'Gemini'
+            } profile and is locked.`,
+          });
+          return;
+        }
+      } else {
+        const remainingExpectedPds = expectedPds.filter((p) => !existingPdIndices.has(p.index));
+        if (remainingExpectedPds.length === 0) {
+          res.status(409).json({
+            error: `PD Event Ledger "${domainDef.id}.json" for ${matchedMd.mdLord} > ${matchedAd.adLord} has already been created across all ${expectedPds.length} overlapping PDs and is locked.`,
+          });
+          return;
+        }
+      }
 
       const processedMap = new Map<
         number,
@@ -1500,19 +1609,23 @@ async function startServer() {
           pdCapabilitySummary: string;
         }
       >();
-      if (existingLedger && pdScope === 'single') {
+      if (existingLedger) {
         for (const p of existingLedger.pdsProcessed) {
           processedMap.set(p.pdIndex, p);
         }
       }
 
       const capSummaryMap = new Map<number, string>();
+      const rawPdsProcessedIndices = new Set<number>();
       if (Array.isArray(parsedRaw.pdsProcessed)) {
         for (const pItem of parsedRaw.pdsProcessed) {
           const obj = (pItem || {}) as Record<string, unknown>;
           const idx = Number(obj.pdIndex);
-          if (Number.isFinite(idx) && typeof obj.pdCapabilitySummary === 'string') {
-            capSummaryMap.set(idx, obj.pdCapabilitySummary);
+          if (Number.isFinite(idx)) {
+            rawPdsProcessedIndices.add(idx);
+            if (typeof obj.pdCapabilitySummary === 'string') {
+              capSummaryMap.set(idx, obj.pdCapabilitySummary);
+            }
           }
         }
       }
@@ -1535,6 +1648,9 @@ async function startServer() {
               fallbackPdNode) || matchedAd.pds[0];
 
         const pdIdx = matchedNode?.index || Number(t.pdIndex) || 1;
+        if (pdScope === 'all' && existingPdIndices.has(pdIdx)) {
+          return;
+        }
         const pdLordName = matchedNode?.pdLord || String(t.pdLord || 'Mercury');
         const pdSpan = matchedNode
           ? `${matchedNode.startDate}..${matchedNode.endDate}`
@@ -1571,13 +1687,26 @@ async function startServer() {
         });
       });
 
-      const retainedTriggers =
-        existingLedger && pdScope === 'single'
-          ? existingLedger.triggers.filter((t) => !touchedPdIndices.has(t.pdIndex))
-          : [];
+      const retainedTriggers = existingLedger
+        ? existingLedger.triggers.filter((t) => !touchedPdIndices.has(t.pdIndex))
+        : [];
       const mergedTriggers = [...retainedTriggers, ...importedTriggers];
 
-      for (const pdIdx of touchedPdIndices) {
+      const coveredPdIndices = new Set<number>(touchedPdIndices);
+      if (pdScope === 'all') {
+        for (const p of expectedPds) {
+          if (!existingPdIndices.has(p.index)) {
+            coveredPdIndices.add(p.index);
+          }
+        }
+        for (const idx of rawPdsProcessedIndices) {
+          if (!existingPdIndices.has(idx)) {
+            coveredPdIndices.add(idx);
+          }
+        }
+      }
+
+      for (const pdIdx of coveredPdIndices) {
         const pdNode = matchedAd.pds.find((p) => p.index === pdIdx);
         const countForPd = importedTriggers.filter((t) => t.pdIndex === pdIdx).length;
         processedMap.set(pdIdx, {
