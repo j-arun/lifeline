@@ -15,6 +15,7 @@ import type {
 } from './src/shared/lifeline.ts';
 import { LIFELINE_DOMAINS } from './src/shared/lifeline.ts';
 import {
+  discoverOllamaModels,
   extractJsonObject,
   runProfileLlmJson,
   runQaLlm,
@@ -45,6 +46,7 @@ import {
   readProfileArtifactRaw,
   readSampleNatalDump,
   readSettings,
+  readStoredSettingsRaw,
   readTransitBundle,
   saveAdCache,
   saveMdCache,
@@ -145,6 +147,65 @@ async function startServer() {
       res
         .status(400)
         .json({ error: err instanceof Error ? err.message : 'Failed to save settings.' });
+    }
+  });
+
+  // Discover running (/api/ps) and installed (/api/tags) models from Ollama / OpenAI-compatible Private LLM
+  app.get('/api/ollama/models', async (req, res) => {
+    try {
+      const stored = readStoredSettingsRaw();
+      const baseUrl =
+        typeof req.query.baseUrl === 'string' && req.query.baseUrl.trim()
+          ? req.query.baseUrl.trim()
+          : stored.privateLlmBaseUrl || 'http://localhost:11434';
+      const result = await discoverOllamaModels({
+        baseUrl,
+        authHeaderName: stored.privateLlmAuthHeaderName,
+        authToken: stored.privateLlmAuthToken,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        reachable: false,
+        runningModels: [],
+        installedModels: [],
+        allModels: [],
+        error: err instanceof Error ? err.message : 'Failed to probe Ollama models.',
+      });
+    }
+  });
+
+  app.post('/api/ollama/models', async (req, res) => {
+    try {
+      const stored = readStoredSettingsRaw();
+      const body = req.body || {};
+      const baseUrl =
+        typeof body.baseUrl === 'string' && body.baseUrl.trim()
+          ? body.baseUrl.trim()
+          : stored.privateLlmBaseUrl || 'http://localhost:11434';
+      const authHeaderName =
+        typeof body.authHeaderName === 'string' && body.authHeaderName.trim()
+          ? body.authHeaderName.trim()
+          : stored.privateLlmAuthHeaderName;
+      const authToken =
+        typeof body.authToken === 'string' && body.authToken.trim()
+          ? body.authToken.trim()
+          : stored.privateLlmAuthToken;
+
+      const result = await discoverOllamaModels({
+        baseUrl,
+        authHeaderName,
+        authToken,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        reachable: false,
+        runningModels: [],
+        installedModels: [],
+        allModels: [],
+        error: err instanceof Error ? err.message : 'Failed to probe Ollama models.',
+      });
     }
   });
 

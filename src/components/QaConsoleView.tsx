@@ -379,10 +379,10 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
           (!settings.privateLlmBaseUrl || !settings.privateLlmModel) && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3.5 py-2.5 text-xs text-[#57534E]">
               <span>
-                <strong className="text-[#1C1917]">Private LLM (Default):</strong> Configure your
-                Private LLM Base URL and Model in Settings, switch to{' '}
-                <strong className="text-[#1C1917]">Gemini</strong>, or preview &amp; copy the
-                auto-routed prompt below.
+                <strong className="text-[#1C1917]">Private LLM / Ollama (Default):</strong> No
+                Ollama model is selected yet. Open Settings to load running Ollama models and save
+                your selection, switch to <strong className="text-[#1C1917]">Gemini</strong>, or
+                preview &amp; copy the auto-routed prompt below.
               </span>
               <div className="flex items-center gap-3 shrink-0">
                 {onOpenSettings && (
@@ -402,6 +402,27 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
                   Point to Gemini
                 </button>
               </div>
+            </div>
+          )}
+
+        {providerOverride === 'private' &&
+          settings.privateLlmBaseUrl &&
+          settings.privateLlmModel && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-[#E5DFD3] bg-[#FBF9F5] px-3.5 py-2 text-xs text-[#57534E]">
+              <span>
+                Active Private LLM:{' '}
+                <strong className="font-mono text-[#1C1917]">{settings.privateLlmModel}</strong> ·{' '}
+                <span className="font-mono">{settings.privateLlmBaseUrl}</span>
+              </span>
+              {onOpenSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="text-[#9A3412] font-medium hover:underline whitespace-nowrap"
+                >
+                  Change Model
+                </button>
+              )}
             </div>
           )}
 

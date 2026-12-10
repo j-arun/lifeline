@@ -146,19 +146,252 @@ export async function runAnthropicCall(params: {
   }
 }
 
+export interface OllamaDiscoveredModel {
+  name: string;
+  sizeBytes?: number;
+  family?: string;
+  parameterSize?: string;
+  isRunning: boolean;
+  expiresAt?: string;
+  source: 'ollama-ps' | 'ollama-tags' | 'openai-models';
+}
+
+export interface OllamaDiscoveryResult {
+  reachable: boolean;
+  resolvedOrigin: string;
+  completionEndpoint: string;
+  runningModels: OllamaDiscoveredModel[];
+  installedModels: OllamaDiscoveredModel[];
+  allModels: OllamaDiscoveredModel[];
+  error?: string;
+}
+
+export function deriveOllamaOrigin(rawUrl: string): string {
+  const valid = validateHttpUrl((rawUrl || 'http://localhost:11434').trim());
+  const parsed = new URL(valid);
+  let cleanPath = parsed.pathname.replace(/\/+$/, '');
+  cleanPath = cleanPath
+    .replace(/\/v1\/chat\/completions$/i, '')
+    .replace(/\/v1\/models$/i, '')
+    .replace(/\/v1$/i, '')
+    .replace(/\/api\/chat$/i, '')
+    .replace(/\/api\/tags$/i, '')
+    .replace(/\/api\/ps$/i, '')
+    .replace(/\/chat\/completions$/i, '');
+  return `${parsed.origin}${cleanPath}`;
+}
+
+export function buildPrivateLlmCompletionTarget(rawUrl: string): {
+  endpoint: string;
+  mode: 'openai' | 'ollama-native';
+} {
+  const valid = validateHttpUrl((rawUrl || 'http://localhost:11434').trim());
+  const parsed = new URL(valid);
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+
+  if (/\/api\/chat$/i.test(cleanPath)) {
+    return { endpoint: `${parsed.origin}${cleanPath}`, mode: 'ollama-native' };
+  }
+  if (/\/chat\/completions$/i.test(cleanPath)) {
+    return { endpoint: `${parsed.origin}${cleanPath}`, mode: 'openai' };
+  }
+  if (/\/v1$/i.test(cleanPath)) {
+    return { endpoint: `${parsed.origin}${cleanPath}/chat/completions`, mode: 'openai' };
+  }
+  const basePrefix = cleanPath.replace(/\/api(?:\/(?:tags|ps))?$/i, '');
+  return { endpoint: `${parsed.origin}${basePrefix}/v1/chat/completions`, mode: 'openai' };
+}
+
+async function fetchWithLocalhostFallback(
+  targetUrl: string,
+  init: RequestInit & { timeoutMs?: number } = {}
+): Promise<{ res: Response; usedUrl: string }> {
+  const { timeoutMs = 180000, ...fetchInit } = init;
+  const parsed = new URL(targetUrl);
+  const candidates = [targetUrl];
+  if (parsed.hostname.toLowerCase() === 'localhost') {
+    const ipv4 = new URL(targetUrl);
+    ipv4.hostname = '127.0.0.1';
+    candidates.push(ipv4.toString());
+  }
+
+  let lastErr: unknown;
+  for (let i = 0; i < candidates.length; i++) {
+    const candidateUrl = candidates[i];
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(candidateUrl, {
+        ...fetchInit,
+        signal: controller.signal,
+      });
+      return { res, usedUrl: candidateUrl };
+    } catch (err) {
+      lastErr = err;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Failed to reach local LLM endpoint.');
+}
+
+export async function discoverOllamaModels(params: {
+  baseUrl?: string;
+  authHeaderName?: string;
+  authToken?: string;
+}): Promise<OllamaDiscoveryResult> {
+  const rawInput = (params.baseUrl || 'http://localhost:11434').trim() || 'http://localhost:11434';
+  const origin = deriveOllamaOrigin(rawInput);
+  const { endpoint: completionEndpoint } = buildPrivateLlmCompletionTarget(rawInput);
+
+  const headers: Record<string, string> = {};
+  if (params.authToken) {
+    const headerName = params.authHeaderName || 'Authorization';
+    const rawVal = params.authToken;
+    headers[headerName] =
+      headerName.toLowerCase() === 'authorization' && !rawVal.toLowerCase().startsWith('bearer ')
+        ? `Bearer ${rawVal}`
+        : rawVal;
+  }
+
+  const probeJson = async <T>(url: string): Promise<{ ok: boolean; data?: T; usedOrigin?: string; err?: string }> => {
+    try {
+      const { res, usedUrl } = await fetchWithLocalhostFallback(url, {
+        method: 'GET',
+        headers,
+        timeoutMs: 4500,
+      });
+      const usedOrigin = new URL(usedUrl).origin;
+      if (!res.ok) {
+        return { ok: false, usedOrigin, err: `HTTP ${res.status}` };
+      }
+      const data = (await res.json()) as T;
+      return { ok: true, data, usedOrigin };
+    } catch (e) {
+      return {
+        ok: false,
+        err: e instanceof Error ? e.message : 'Connection failed',
+      };
+    }
+  };
+
+  const [psRes, tagsRes, v1ModelsRes] = await Promise.all([
+    probeJson<{
+      models?: Array<{
+        name?: string;
+        model?: string;
+        size?: number;
+        expires_at?: string;
+        details?: { family?: string; parameter_size?: string };
+      }>;
+    }>(`${origin}/api/ps`),
+    probeJson<{
+      models?: Array<{
+        name?: string;
+        model?: string;
+        size?: number;
+        details?: { family?: string; parameter_size?: string };
+      }>;
+    }>(`${origin}/api/tags`),
+    probeJson<{
+      data?: Array<{ id?: string }>;
+    }>(`${origin}/v1/models`),
+  ]);
+
+  const reachable = psRes.ok || tagsRes.ok || v1ModelsRes.ok;
+  const resolvedOrigin = psRes.usedOrigin || tagsRes.usedOrigin || v1ModelsRes.usedOrigin || origin;
+
+  if (!reachable) {
+    const firstErr = psRes.err || tagsRes.err || v1ModelsRes.err || 'Connection refused';
+    const isLocalhost = /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(origin);
+    return {
+      reachable: false,
+      resolvedOrigin,
+      completionEndpoint,
+      runningModels: [],
+      installedModels: [],
+      allModels: [],
+      error: isLocalhost
+        ? `Could not reach Ollama at ${origin} (${firstErr}). Ensure Ollama is running ("ollama serve") and, if using a cloud-hosted app URL, run Lifeline locally on the same machine as Ollama or point Private LLM Base URL to an accessible tunnel URL.`
+        : `Could not reach Private LLM endpoint at ${origin} (${firstErr}).`,
+    };
+  }
+
+  const runningModels: OllamaDiscoveredModel[] = [];
+  const runningNames = new Set<string>();
+  for (const m of psRes.data?.models || []) {
+    const name = String(m.name || m.model || '').trim();
+    if (!name || runningNames.has(name)) continue;
+    runningNames.add(name);
+    runningModels.push({
+      name,
+      sizeBytes: typeof m.size === 'number' ? m.size : undefined,
+      family: m.details?.family,
+      parameterSize: m.details?.parameter_size,
+      isRunning: true,
+      expiresAt: m.expires_at,
+      source: 'ollama-ps',
+    });
+  }
+
+  const installedModels: OllamaDiscoveredModel[] = [];
+  const seenInstalled = new Set<string>();
+  for (const m of tagsRes.data?.models || []) {
+    const name = String(m.name || m.model || '').trim();
+    if (!name || seenInstalled.has(name)) continue;
+    seenInstalled.add(name);
+    installedModels.push({
+      name,
+      sizeBytes: typeof m.size === 'number' ? m.size : undefined,
+      family: m.details?.family,
+      parameterSize: m.details?.parameter_size,
+      isRunning: runningNames.has(name),
+      source: 'ollama-tags',
+    });
+  }
+
+  for (const m of v1ModelsRes.data?.data || []) {
+    const name = String(m.id || '').trim();
+    if (!name || seenInstalled.has(name) || runningNames.has(name)) continue;
+    seenInstalled.add(name);
+    installedModels.push({
+      name,
+      isRunning: false,
+      source: 'openai-models',
+    });
+  }
+
+  // Merge: running models first, then remaining installed models
+  const allMap = new Map<string, OllamaDiscoveredModel>();
+  for (const r of runningModels) allMap.set(r.name, r);
+  for (const inst of installedModels) {
+    if (!allMap.has(inst.name)) allMap.set(inst.name, inst);
+  }
+
+  return {
+    reachable: true,
+    resolvedOrigin,
+    completionEndpoint,
+    runningModels,
+    installedModels,
+    allModels: Array.from(allMap.values()),
+  };
+}
+
 export async function runPrivateLlmCall(params: {
   systemInstruction: string;
   userPrompt: string;
   expectJson?: boolean;
 }): Promise<{ text: string; modelUsed: string }> {
   const settings = readStoredSettingsRaw();
-  if (!settings.privateLlmBaseUrl || !settings.privateLlmModel) {
+  const baseUrl = (settings.privateLlmBaseUrl || 'http://localhost:11434').trim();
+  if (!settings.privateLlmModel) {
     throw new Error(
-      'Custom Private LLM Base URL and Model Identifier must be configured in Settings first.'
+      'No Private LLM model is selected. Open Settings, load your Ollama models, select one, and save.'
     );
   }
 
-  const endpoint = validateHttpUrl(settings.privateLlmBaseUrl);
+  const { endpoint, mode } = buildPrivateLlmCompletionTarget(baseUrl);
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
@@ -175,43 +408,82 @@ export async function runPrivateLlmCall(params: {
     ? `${params.systemInstruction}\n\nRespond ONLY with a valid JSON object.`
     : params.systemInstruction;
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 180000);
-  try {
-    const res = await fetch(endpoint, {
+  if (mode === 'ollama-native') {
+    const { res } = await fetchWithLocalhostFallback(endpoint, {
       method: 'POST',
-      signal: controller.signal,
       headers,
+      timeoutMs: 180000,
+      body: JSON.stringify({
+        model: settings.privateLlmModel,
+        stream: false,
+        ...(params.expectJson ? { format: 'json' } : {}),
+        messages: [
+          { role: 'system', content: systemText },
+          { role: 'user', content: params.userPrompt },
+        ],
+      }),
+    });
+
+    const data = (await res.json().catch(() => ({}))) as {
+      message?: { content?: string };
+      error?: string | { message?: string };
+    };
+    if (!res.ok) {
+      const errMsg =
+        typeof data.error === 'string' ? data.error : data.error?.message;
+      throw new Error(errMsg || `Ollama endpoint returned HTTP ${res.status}`);
+    }
+    const text = data.message?.content?.trim() || '';
+    if (!text) {
+      throw new Error(`Private LLM (${settings.privateLlmModel}) returned an empty response.`);
+    }
+    return { text, modelUsed: settings.privateLlmModel };
+  }
+
+  const sendOpenAiRequest = async (includeResponseFormat: boolean) => {
+    const { res } = await fetchWithLocalhostFallback(endpoint, {
+      method: 'POST',
+      headers,
+      timeoutMs: 180000,
       body: JSON.stringify({
         model: settings.privateLlmModel,
         messages: [
           { role: 'system', content: systemText },
           { role: 'user', content: params.userPrompt },
         ],
-        ...(params.expectJson ? { response_format: { type: 'json_object' } } : {}),
+        ...(includeResponseFormat ? { response_format: { type: 'json_object' } } : {}),
       }),
     });
-
     const data = (await res.json().catch(() => ({}))) as {
       choices?: Array<{ message?: { content?: string } }>;
-      error?: { message?: string };
+      message?: { content?: string };
+      error?: string | { message?: string };
     };
+    return { res, data };
+  };
 
-    if (!res.ok) {
-      throw new Error(
-        data?.error?.message || `Private LLM endpoint returned HTTP ${res.status}`
-      );
-    }
-
-    const text = data.choices?.[0]?.message?.content?.trim() || '';
-    if (!text) {
-      throw new Error(`Private LLM (${settings.privateLlmModel}) returned an empty response.`);
-    }
-
-    return { text, modelUsed: settings.privateLlmModel };
-  } finally {
-    clearTimeout(timeout);
+  let attempt = await sendOpenAiRequest(Boolean(params.expectJson));
+  if (!attempt.res.ok && params.expectJson && (attempt.res.status === 400 || attempt.res.status === 422)) {
+    attempt = await sendOpenAiRequest(false);
   }
+
+  if (!attempt.res.ok) {
+    const errMsg =
+      typeof attempt.data?.error === 'string'
+        ? attempt.data.error
+        : attempt.data?.error?.message;
+    throw new Error(errMsg || `Private LLM endpoint returned HTTP ${attempt.res.status}`);
+  }
+
+  const text =
+    attempt.data?.choices?.[0]?.message?.content?.trim() ||
+    attempt.data?.message?.content?.trim() ||
+    '';
+  if (!text) {
+    throw new Error(`Private LLM (${settings.privateLlmModel}) returned an empty response.`);
+  }
+
+  return { text, modelUsed: settings.privateLlmModel };
 }
 
 export async function runProfileLlmJson<T>(params: {
