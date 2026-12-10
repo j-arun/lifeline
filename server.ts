@@ -1829,6 +1829,8 @@ async function startServer() {
 
   // Downstream Runtime Q&A: auto-routes question + month across saved Per-Domain Event Ledger JSON files
   app.post('/api/profiles/:personId/qa', async (req, res) => {
+    req.setTimeout(0);
+    res.setTimeout(0);
     try {
       const bundle = loadProfileBundle(req.params.personId);
       const body = req.body || {};
@@ -1992,13 +1994,13 @@ async function startServer() {
 
       const allTriggers = loadedLedgers.flatMap((l) => l.triggers);
       const totalInFiles = allTriggers.length;
-      const maxCount = targetMode === 'local' ? 70 : 160;
+      const fullFileLimit = Math.max(totalInFiles, 1);
       const { selected: triggersToScan, monthMatchedCount, monthCoverageNote } =
         selectTriggersForQa({
           triggers: allTriggers,
           question,
           monthWindow,
-          maxCount,
+          maxCount: fullFileLimit,
         });
 
       const resolvedAdWindows = Array.from(
@@ -2023,13 +2025,13 @@ async function startServer() {
           triggers: allTriggers,
           question,
           monthWindow,
-          maxCount: 70,
+          maxCount: fullFileLimit,
         });
         const publicSelection = selectTriggersForQa({
           triggers: allTriggers,
           question,
           monthWindow,
-          maxCount: 160,
+          maxCount: fullFileLimit,
         });
 
         const localPrompt = buildRuntimeQaPrompt({
@@ -2105,6 +2107,13 @@ async function startServer() {
         supportedInAd: boolean;
         matchedDomainIds: string[];
         matchedScenarioIds: string[];
+        possibilitiesAndHow?: Array<{
+          possibility: string;
+          scenarioId: string;
+          likelihood: string;
+          howItWillHappen: string;
+          keyWindows: string;
+        }>;
         recommendedWindows: Array<{
           pdLabel: string;
           dateWindow: string;
@@ -2119,6 +2128,7 @@ async function startServer() {
         answer: parsedAnswer,
         modelUsed: qaResult.modelUsed,
         providerUsed: providerOverride,
+        elapsedMs: qaResult.elapsedMs,
         sourceProfile: modelProfile,
         matchedDomains: Array.from(new Set(loadedLedgers.map((l) => l.domainId))),
         ledgerFilesRead: loadedLedgers.map((l) => `${l.mdLord}>${l.adLord}/${l.fileName}`),
@@ -2146,9 +2156,13 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const mainServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Lifeline server listening on http://localhost:${PORT}`);
   });
+  mainServer.requestTimeout = 0;
+  mainServer.headersTimeout = 0;
+  mainServer.timeout = 0;
+  mainServer.keepAliveTimeout = 0;
 
   const sandboxPreviewPort = process.env.DEFAULT_APP_PORT
     ? Number(process.env.DEFAULT_APP_PORT)
@@ -2161,6 +2175,10 @@ async function startServer() {
     const previewServer = app.listen(sandboxPreviewPort, '0.0.0.0', () => {
       console.log(`Lifeline sandbox preview proxy listening on port ${sandboxPreviewPort}`);
     });
+    previewServer.requestTimeout = 0;
+    previewServer.headersTimeout = 0;
+    previewServer.timeout = 0;
+    previewServer.keepAliveTimeout = 0;
     previewServer.on('error', () => {
       // Ignore if sandbox preview port is not needed or already managed
     });

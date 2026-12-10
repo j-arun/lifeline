@@ -1,3 +1,5 @@
+import http from 'http';
+import https from 'https';
 import { GoogleGenAI } from '@google/genai';
 import type { ModelProfileId } from '../src/shared/lifeline.ts';
 import { readStoredSettingsRaw } from './storage.ts';
@@ -378,11 +380,91 @@ export async function discoverOllamaModels(params: {
   };
 }
 
+function postJsonSingleRequestNoTimeout(
+  targetUrl: string,
+  headers: Record<string, string>,
+  payload: unknown
+): Promise<{ status: number; ok: boolean; rawBody: string }> {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(targetUrl);
+    const bodyString = JSON.stringify(payload);
+    const isHttps = parsed.protocol === 'https:';
+    const mod = isHttps ? https : http;
+
+    const req = mod.request(
+      {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port ? Number(parsed.port) : isHttps ? 443 : 80,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: 'POST',
+        timeout: 0,
+        headers: {
+          ...headers,
+          'Content-Length': String(Buffer.byteLength(bodyString, 'utf8')),
+        },
+      },
+      (res) => {
+        res.setTimeout(0);
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          const rawBody = Buffer.concat(chunks).toString('utf8');
+          const status = res.statusCode || 500;
+          resolve({ status, ok: status >= 200 && status < 300, rawBody });
+        });
+        res.on('error', reject);
+      }
+    );
+
+    req.setTimeout(0);
+    req.on('socket', (socket) => {
+      socket.setTimeout(0);
+      socket.setKeepAlive(true);
+    });
+    req.on('error', reject);
+    req.write(bodyString);
+    req.end();
+  });
+}
+
+async function postJsonNoTimeoutWithLocalhostFallback(
+  targetUrl: string,
+  headers: Record<string, string>,
+  payload: unknown
+): Promise<{ status: number; ok: boolean; data: Record<string, unknown> }> {
+  const parsed = new URL(targetUrl);
+  const candidates = [targetUrl];
+  if (parsed.hostname.toLowerCase() === 'localhost') {
+    const ipv4 = new URL(targetUrl);
+    ipv4.hostname = '127.0.0.1';
+    candidates.push(ipv4.toString());
+  }
+
+  let lastErr: unknown;
+  for (const candidateUrl of candidates) {
+    try {
+      const resp = await postJsonSingleRequestNoTimeout(candidateUrl, headers, payload);
+      let data: Record<string, unknown> = {};
+      try {
+        data = JSON.parse(resp.rawBody) as Record<string, unknown>;
+      } catch {
+        data = {};
+      }
+      return { status: resp.status, ok: resp.ok, data };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Failed to reach Private LLM endpoint.');
+}
+
 export async function runPrivateLlmCall(params: {
   systemInstruction: string;
   userPrompt: string;
   expectJson?: boolean;
-}): Promise<{ text: string; modelUsed: string }> {
+}): Promise<{ text: string; modelUsed: string; elapsedMs: number }> {
+  const startedAt = Date.now();
   const settings = readStoredSettingsRaw();
   const baseUrl = (settings.privateLlmBaseUrl || 'http://localhost:11434').trim();
   if (!settings.privateLlmModel) {
@@ -409,70 +491,66 @@ export async function runPrivateLlmCall(params: {
     : params.systemInstruction;
 
   if (mode === 'ollama-native') {
-    const { res } = await fetchWithLocalhostFallback(endpoint, {
-      method: 'POST',
-      headers,
-      timeoutMs: 180000,
-      body: JSON.stringify({
-        model: settings.privateLlmModel,
-        stream: false,
-        ...(params.expectJson ? { format: 'json' } : {}),
-        messages: [
-          { role: 'system', content: systemText },
-          { role: 'user', content: params.userPrompt },
-        ],
-      }),
+    const resp = await postJsonNoTimeoutWithLocalhostFallback(endpoint, headers, {
+      model: settings.privateLlmModel,
+      stream: false,
+      ...(params.expectJson ? { format: 'json' } : {}),
+      messages: [
+        { role: 'system', content: systemText },
+        { role: 'user', content: params.userPrompt },
+      ],
     });
 
-    const data = (await res.json().catch(() => ({}))) as {
+    const data = resp.data as {
       message?: { content?: string };
       error?: string | { message?: string };
     };
-    if (!res.ok) {
-      const errMsg =
-        typeof data.error === 'string' ? data.error : data.error?.message;
-      throw new Error(errMsg || `Ollama endpoint returned HTTP ${res.status}`);
+    if (!resp.ok) {
+      const errMsg = typeof data.error === 'string' ? data.error : data.error?.message;
+      throw new Error(errMsg || `Ollama endpoint returned HTTP ${resp.status}`);
     }
     const text = data.message?.content?.trim() || '';
     if (!text) {
       throw new Error(`Private LLM (${settings.privateLlmModel}) returned an empty response.`);
     }
-    return { text, modelUsed: settings.privateLlmModel };
+    return {
+      text,
+      modelUsed: settings.privateLlmModel,
+      elapsedMs: Date.now() - startedAt,
+    };
   }
 
   const sendOpenAiRequest = async (includeResponseFormat: boolean) => {
-    const { res } = await fetchWithLocalhostFallback(endpoint, {
-      method: 'POST',
-      headers,
-      timeoutMs: 180000,
-      body: JSON.stringify({
-        model: settings.privateLlmModel,
-        messages: [
-          { role: 'system', content: systemText },
-          { role: 'user', content: params.userPrompt },
-        ],
-        ...(includeResponseFormat ? { response_format: { type: 'json_object' } } : {}),
-      }),
+    const resp = await postJsonNoTimeoutWithLocalhostFallback(endpoint, headers, {
+      model: settings.privateLlmModel,
+      messages: [
+        { role: 'system', content: systemText },
+        { role: 'user', content: params.userPrompt },
+      ],
+      ...(includeResponseFormat ? { response_format: { type: 'json_object' } } : {}),
     });
-    const data = (await res.json().catch(() => ({}))) as {
-      choices?: Array<{ message?: { content?: string } }>;
-      message?: { content?: string };
-      error?: string | { message?: string };
+    return {
+      status: resp.status,
+      ok: resp.ok,
+      data: resp.data as {
+        choices?: Array<{ message?: { content?: string } }>;
+        message?: { content?: string };
+        error?: string | { message?: string };
+      },
     };
-    return { res, data };
   };
 
   let attempt = await sendOpenAiRequest(Boolean(params.expectJson));
-  if (!attempt.res.ok && params.expectJson && (attempt.res.status === 400 || attempt.res.status === 422)) {
+  if (!attempt.ok && params.expectJson && (attempt.status === 400 || attempt.status === 422)) {
     attempt = await sendOpenAiRequest(false);
   }
 
-  if (!attempt.res.ok) {
+  if (!attempt.ok) {
     const errMsg =
       typeof attempt.data?.error === 'string'
         ? attempt.data.error
         : attempt.data?.error?.message;
-    throw new Error(errMsg || `Private LLM endpoint returned HTTP ${attempt.res.status}`);
+    throw new Error(errMsg || `Private LLM endpoint returned HTTP ${attempt.status}`);
   }
 
   const text =
@@ -483,7 +561,11 @@ export async function runPrivateLlmCall(params: {
     throw new Error(`Private LLM (${settings.privateLlmModel}) returned an empty response.`);
   }
 
-  return { text, modelUsed: settings.privateLlmModel };
+  return {
+    text,
+    modelUsed: settings.privateLlmModel,
+    elapsedMs: Date.now() - startedAt,
+  };
 }
 
 export async function runProfileLlmJson<T>(params: {
@@ -512,13 +594,15 @@ export async function runQaLlm(params: {
   provider: 'gemini' | 'anthropic' | 'private';
   systemInstruction: string;
   userPrompt: string;
-}): Promise<{ text: string; modelUsed: string }> {
+}): Promise<{ text: string; modelUsed: string; elapsedMs: number }> {
+  const startedAt = Date.now();
   if (params.provider === 'anthropic') {
-    return runAnthropicCall({
+    const res = await runAnthropicCall({
       systemInstruction: params.systemInstruction,
       userPrompt: params.userPrompt,
       expectJson: true,
     });
+    return { ...res, elapsedMs: Date.now() - startedAt };
   }
   if (params.provider === 'private') {
     return runPrivateLlmCall({
@@ -527,9 +611,10 @@ export async function runQaLlm(params: {
       expectJson: true,
     });
   }
-  return runGeminiCall({
+  const res = await runGeminiCall({
     systemInstruction: params.systemInstruction,
     userPrompt: params.userPrompt,
     expectJson: true,
   });
+  return { ...res, elapsedMs: Date.now() - startedAt };
 }

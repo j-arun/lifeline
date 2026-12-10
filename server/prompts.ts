@@ -1061,23 +1061,25 @@ export function buildRuntimeQaPrompt(params: {
   const uniquePds = Array.from(new Set(allPdsCovered));
 
   const systemInstruction = [
-    `You are the Lifeline Event-Ledger Decision Engine (calibrated for BOTH small local Private LLMs and Public LLMs).`,
-    `CORE OBJECTIVE: The user asks plain-English life questions (often naming only a month or timeframe) WITHOUT specifying MD, AD, or PD names. Read ONLY the routed JSON domain ledger triggers below and give a direct, grounded verdict.`,
+    `You are the Lifeline Event-Ledger Decision Engine (calibrated for BOTH local Private LLMs / Ollama and Public LLMs).`,
+    `CORE OBJECTIVE: The user asks plain-English life questions (often naming only a month or timeframe) WITHOUT specifying MD, AD, or PD names. Read the ENTIRE routed JSON domain ledger file(s) from start to finish and explain ALL possibilities and HOW each possibility will happen.`,
     `STRICT RESOLUTION RULES:`,
-    `1. NO JARGON PREREQUISITES: Never ask the user for Mahadasha, Antardasha, or Pratyantardasha. Resolve dates internally from each trigger's dateWindow, pdIndex, and pdLord.`,
-    `2. MONTH-FIRST RESOLUTION:${
+    `1. FULL-FILE EXHAUSTIVE ANALYSIS: Analyze EVERY trigger and every PD capability summary across the ENTIRE routed JSON ledger file(s) below — never sample, skip late triggers, or stop after the first hit.`,
+    `2. POSSIBILITIES & CAUSAL MECHANISM ("WHAT & HOW"): Map ALL distinct possibilities supported by the full file (positive breakthroughs, supportive shifts, slow/mixed outcomes, and caution/friction periods). For each possibility and recommended date window, explain HOW it will happen in practical life terms by connecting the exact transit/natal hit (hit), lunar gate/nakshatra context (moon), corridor (corridor), polarity (pol), and AD scenario baseline.`,
+    `3. NO JARGON PREREQUISITES: Never ask the user for Mahadasha, Antardasha, or Pratyantardasha. Resolve dates internally from each trigger's dateWindow, pdIndex, and pdLord.`,
+    `4. MONTH-FIRST RESOLUTION:${
       monthWindow
         ? ` The user asked about ${monthWindow.label}. First evaluate triggers overlapping ${monthWindow.label}${
             monthWindow.isForwardLooking
-              ? ', then scan forward chronologically into subsequent PDs/months for recovery or follow-up windows'
-              : ''
+              ? ', then scan forward chronologically across the full remaining ledger for recovery, pivot, or follow-up windows'
+              : ', while still situating them against surrounding opportunities and risks across the full file'
           }.`
-        : ' Scan all chronological PDs in the routed JSON ledger to find the strongest supporting and caution windows.'
+        : ' Scan all chronological PDs in the full routed JSON ledger to uncover every strong window, turning point, and caution period.'
     }`,
-    `3. SINGLE-SOURCE GROUNDING: Cite ONLY exact dateWindow, pdLord, corridorId, and primaryTrigger values present in the JSON triggers below. Never invent dates or astrology events outside the JSON.`,
-    `4. HONEST INFEASIBILITY CHECK: If the JSON ledger does not contain supporting triggers for the user's goal in the requested month/window, set supportedInAd=false and state clearly that the ledger does not support it yet (or that the month's PD has not been generated yet).`,
-    `5. SCENARIO CLARITY: Map matching scenarioId values (e.g. S1.1 vs S1.2 or S3.1 vs S3.2) without assuming personal marital/employment status unless stated.`,
-    `6. STRICT JSON OUTPUT ONLY: Output ONE raw valid JSON object matching the schema. No markdown fences, no commentary outside JSON.`,
+    `5. SINGLE-SOURCE GROUNDING: Cite ONLY exact dateWindow, pdLord, corridorId, and primaryTrigger values present in the JSON triggers below. Never invent dates or astrology events outside the JSON.`,
+    `6. HONEST INFEASIBILITY CHECK: If the full JSON ledger does not contain supporting triggers for the user's goal in the requested month/window, set supportedInAd=false, state clearly why the ledger does not support it, and show what alternative possibilities the file actually indicates.`,
+    `7. SCENARIO CLARITY: Map matching scenarioId values (e.g. S1.1 vs S1.2 or S3.1 vs S3.2) without assuming personal marital/employment status unless stated.`,
+    `8. STRICT JSON OUTPUT ONLY: Output ONE raw valid JSON object matching the schema. No markdown fences, no commentary outside JSON.`,
   ].join('\n');
 
   const matchingScenarios = (adCache?.domains || [])
@@ -1087,7 +1089,17 @@ export function buildRuntimeQaPrompt(params: {
       scenarios: d.scenarios,
     }));
 
-  // Compact JSON trigger rows work reliably in both smaller local context windows and public LLMs
+  const pdSummaries = domainLedgers.flatMap((l) =>
+    l.pdsProcessed.map((p) => ({
+      domainId: l.domainId,
+      pd: `#${p.pdIndex} ${p.pdLord}`,
+      pdSpan: p.pdSpan,
+      triggerCount: p.triggerCount,
+      pdCapabilitySummary: p.pdCapabilitySummary,
+    }))
+  );
+
+  // Full-file compact JSON trigger rows (every trigger from the routed ledger file(s) is preserved)
   const compactTriggers = triggersToScan.map((t) => ({
     id: t.triggerId,
     pd: `#${t.pdIndex} ${t.pdLord}`,
@@ -1106,31 +1118,43 @@ export function buildRuntimeQaPrompt(params: {
 
   const schemaExample = {
     verdictSummary:
-      'Direct 2-3 sentence answer naming exact timeline dates or honest non-support from the JSON ledger.',
+      'Direct 2-4 sentence verdict covering the full-file findings, the possibilities found, exact timeline dates, and how the outcome unfolds.',
     supportedInAd: true,
     matchedDomainIds: domainIds,
     matchedScenarioIds: ['S1.1'],
+    possibilitiesAndHow: [
+      {
+        possibility:
+          'Breakthrough job offer or role transition following initial workplace friction',
+        scenarioId: 'S1.1 / S1.2',
+        likelihood: 'High',
+        howItWillHappen:
+          'Explain step-by-step how the cited triggers unfold (e.g., Saturn friction clears outdated duties first, then GATE_G1 + PAR Jupiter<->Mercury activates interviews, recruiter outreach, and formal offer signing).',
+        keyWindows: '2026-08-12..2026-08-22 (PD #56 Mercury)',
+      },
+    ],
     recommendedWindows: [
       {
         pdLabel: 'PD #56 Mercury (2026-08-02..2027-01-13)',
         dateWindow: '2026-08-14..2026-08-21',
         corridorId: 'VEN-SAT-CAR-S1.1',
         trigger: 'GATE_G1 + PAR Moon<->Jupiter',
-        meaning: 'Concrete explanation grounded in the cited JSON trigger.',
+        meaning:
+          'What happens in this window AND how it unfolds practically from the cited trigger, lunar context, and corridor.',
       },
     ],
     caveatsAndScenarios:
-      'Key friction/caution dates or scenario distinctions inside this JSON ledger.',
+      'Key friction/caution dates, low-support scenarios, and alternative paths discovered across the full JSON ledger.',
   };
 
   const userPromptParts = [
     `### USER QUESTION`,
     `"${question}"`,
     ``,
-    `### AUTO-ROUTED CONTEXT (PROFILE: ${profileCode} | CACHE: ${modelProfileLabel} | ENGINE MODE: ${targetMode.toUpperCase()})`,
+    `### AUTO-ROUTED CONTEXT (PROFILE: ${profileCode} | CACHE: ${modelProfileLabel} | ENGINE MODE: ${targetMode.toUpperCase()} | FULL-FILE ANALYSIS)`,
     `Routed Ledger File(s): ${fileNames.join(', ')}`,
     `Resolved Dasha Window(s): ${uniqueWindows.join(' ; ')}`,
-    `Requested Month / Timeframe: ${monthWindow ? `${monthWindow.label} (${monthMatchedCount} direct trigger match(es))` : 'Open across all loaded ledgers'}`,
+    `Requested Month / Timeframe: ${monthWindow ? `${monthWindow.label} (${monthMatchedCount} direct trigger match(es))` : 'Open across full loaded ledger(s)'}`,
     `PDs Available in Loaded JSON: ${uniquePds.join(' | ')}`,
   ];
 
@@ -1138,15 +1162,20 @@ export function buildRuntimeQaPrompt(params: {
     userPromptParts.push(`COVERAGE WARNING: ${monthCoverageNote}`);
   }
 
-  if (adCache) {
+  if (adCache || pdSummaries.length > 0) {
     userPromptParts.push(
       ``,
-      `### AD CHAMBER & DOMAIN SCENARIO CONTEXT`,
+      `### AD CHAMBER, SCENARIO BASELINES & PD CAPABILITY SUMMARIES`,
       JSON.stringify(
         {
-          adChamber: adCache.adChamber,
-          macroTransitHighlights: adCache.macroTransitHighlights,
-          matchingDomainScenarios: matchingScenarios,
+          ...(adCache
+            ? {
+                adChamber: adCache.adChamber,
+                macroTransitHighlights: adCache.macroTransitHighlights,
+                matchingDomainScenarios: matchingScenarios,
+              }
+            : {}),
+          pdSummaries,
         },
         null,
         2
@@ -1156,7 +1185,7 @@ export function buildRuntimeQaPrompt(params: {
 
   userPromptParts.push(
     ``,
-    `### JSON EVENT-TRIGGER LEDGER (${compactTriggers.length} TRIGGERS READ)`,
+    `### FULL JSON EVENT-TRIGGER LEDGER (ALL ${compactTriggers.length} TRIGGERS IN ROUTED FILE(S))`,
     JSON.stringify(compactTriggers),
     ``,
     `### REQUIRED JSON OUTPUT FORMAT (RETURN ONLY THIS JSON OBJECT)`,

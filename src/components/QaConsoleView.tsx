@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Calendar, Check, Copy, Eye, Send, Sparkles } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Calendar, Check, Clock, Copy, Eye, Send, Sparkles } from 'lucide-react';
 import {
   getModelProfileLabel,
   LIFELINE_DOMAINS,
@@ -29,12 +29,21 @@ interface RoutingSummary {
   targetMode: 'local' | 'public';
 }
 
+interface PossibilityEntry {
+  possibility: string;
+  scenarioId: string;
+  likelihood: string;
+  howItWillHappen: string;
+  keyWindows: string;
+}
+
 interface QaResponsePayload {
   answer: {
     verdictSummary: string;
     supportedInAd: boolean;
     matchedDomainIds: string[];
     matchedScenarioIds: string[];
+    possibilitiesAndHow?: PossibilityEntry[];
     recommendedWindows: Array<{
       pdLabel: string;
       dateWindow: string;
@@ -46,6 +55,7 @@ interface QaResponsePayload {
   };
   modelUsed: string;
   providerUsed: string;
+  elapsedMs?: number;
   sourceProfile: ModelProfileId;
   matchedDomains: string[];
   ledgerFilesRead: string[];
@@ -53,6 +63,21 @@ interface QaResponsePayload {
   triggersScannedCount: number;
   totalLedgerTriggers: number;
   routingSummary?: RoutingSummary;
+}
+
+function formatClockSeconds(totalSecs: number): string {
+  const mins = Math.floor(totalSecs / 60);
+  const secs = totalSecs % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function formatDurationMs(ms?: number): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
+  const totalSec = ms / 1000;
+  if (totalSec < 60) return `${totalSec.toFixed(1)}s`;
+  const mins = Math.floor(totalSec / 60);
+  const remSec = Math.round(totalSec % 60);
+  return `${mins}m ${String(remSec).padStart(2, '0')}s`;
 }
 
 interface QaPromptBundle {
@@ -106,6 +131,7 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
   const [adLord, setAdLord] = useState(initialWindow.adLord);
 
   const [loading, setLoading] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<QaResponsePayload | null>(null);
@@ -114,6 +140,18 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
     settings.qaProvider === 'gemini' ? 'public' : 'local'
   );
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+
+  useEffect(() => {
+    if (!loading) {
+      return;
+    }
+    setElapsedSeconds(0);
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSeconds(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [loading]);
 
   const selectedMdObj =
     bundle.dashaMasterTree.mahadashas.find((m) => m.mdLord === mdLord) ||
@@ -306,7 +344,7 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
               </button>
             </div>
             <p className="text-[11px] text-[#57534E]">
-              Local mode caps to the top 70 month-relevant triggers; Public caps at 160.
+              Reads the full routed JSON ledger file(s) and runs with no timeout limit on Private LLM.
             </p>
           </div>
         </div>
@@ -485,10 +523,32 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
               className="inline-flex items-center gap-2 rounded-md bg-[#9A3412] px-5 py-2.5 text-sm font-medium text-[#FBF9F5] hover:bg-[#7C2D12] disabled:opacity-60 transition-colors"
             >
               <Send className="w-4 h-4" />
-              {loading ? 'Auto-Routing & Resolving...' : 'Resolve Timeline'}
+              {loading
+                ? providerOverride === 'private'
+                  ? `Running Private LLM (${formatClockSeconds(elapsedSeconds)})...`
+                  : 'Analyzing Full Ledger...'
+                : 'Resolve Timeline'}
             </button>
           </div>
         </div>
+
+        {loading && providerOverride === 'private' && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[#9A3412]/30 bg-[#FBF9F5] px-4 py-3 text-xs">
+            <div className="flex items-center gap-2 text-[#1C1917]">
+              <Clock className="w-4 h-4 text-[#9A3412] animate-pulse" />
+              <span>
+                Running full-file analysis on Private LLM (
+                <span className="font-mono font-semibold">
+                  {settings.privateLlmModel || 'Ollama'}
+                </span>
+                ) · <strong className="text-[#9A3412]">No timeout limit</strong>
+              </span>
+            </div>
+            <span className="font-mono font-semibold tabular-nums text-[#9A3412]">
+              Elapsed: {formatClockSeconds(elapsedSeconds)}
+            </span>
+          </div>
+        )}
       </form>
 
       {error && (
@@ -635,10 +695,18 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
                   : 'Not Supported / Low Support in Routed Window'}
               </span>
             </div>
-            <div className="font-mono text-xs tabular-nums text-[#57534E]">
-              Read: {result.ledgerFilesRead.join(', ')} ({(result.ledgerBytesRead / 1024).toFixed(1)}{' '}
-              KB) · {result.triggersScannedCount}/{result.totalLedgerTriggers} triggers ·{' '}
-              {result.providerUsed.toUpperCase()} ({result.modelUsed})
+            <div className="font-mono text-xs tabular-nums text-[#57534E] flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span>
+                Full File Read: {result.ledgerFilesRead.join(', ')} (
+                {(result.ledgerBytesRead / 1024).toFixed(1)} KB) · {result.triggersScannedCount}/
+                {result.totalLedgerTriggers} triggers · {result.providerUsed.toUpperCase()} (
+                {result.modelUsed})
+              </span>
+              {typeof result.elapsedMs === 'number' && (
+                <span className="inline-flex items-center gap-1 font-semibold text-[#9A3412]">
+                  · <Clock className="w-3 h-3" /> Time taken: {formatDurationMs(result.elapsedMs)}
+                </span>
+              )}
             </div>
           </div>
 
@@ -692,6 +760,38 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
               {result.answer.matchedScenarioIds.join(', ')}
             </div>
           </div>
+
+          {Array.isArray(result.answer.possibilitiesAndHow) &&
+            result.answer.possibilitiesAndHow.length > 0 && (
+              <div className="space-y-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-[#57534E]">
+                  All Possibilities &amp; How Each Will Happen (Full-File Analysis)
+                </h3>
+                <div className="divide-y divide-[#E5DFD3] border border-[#E5DFD3] rounded-md bg-[#F3EFE6]/35">
+                  {result.answer.possibilitiesAndHow.map((item, idx) => (
+                    <div key={idx} className="p-4 space-y-1.5">
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <span className="font-serif text-sm font-semibold text-[#1C1917]">
+                          {item.possibility}
+                        </span>
+                        <span className="font-mono text-[11px] text-[#9A3412]">
+                          {item.scenarioId} · Likelihood: {item.likelihood}
+                        </span>
+                      </div>
+                      <p className="text-xs leading-relaxed text-[#1C1917]/90">
+                        <strong className="text-[#1C1917]">How it will happen:</strong>{' '}
+                        {item.howItWillHappen}
+                      </p>
+                      {item.keyWindows && (
+                        <div className="font-mono text-[11px] text-[#57534E]">
+                          Key windows: {item.keyWindows}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
           {result.answer.recommendedWindows.length > 0 && (
             <div className="space-y-3">
