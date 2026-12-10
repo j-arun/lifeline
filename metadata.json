@@ -1,0 +1,6 @@
+{
+  "name": "Lifeline",
+  "description": "Vedic astrology (Jyotish) artifact workbench transforming natal and transit REST dumps into D1-D144 dictionaries, multi-scenario MD/AD/PD caches, and event-chain timelines.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

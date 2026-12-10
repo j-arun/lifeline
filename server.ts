@@ -1,0 +1,853 @@
+import 'dotenv/config';
+import express from 'express';
+import path from 'path';
+import { createServer as createViteServer } from 'vite';
+import type {
+  AdCacheArtifact,
+  DomainId,
+  EventTriggerEntry,
+  MdCacheArtifact,
+  ModelProfileId,
+  PdLedgerArtifact,
+  TransitBundleMetadata,
+} from './src/shared/lifeline.ts';
+import { LIFELINE_DOMAINS } from './src/shared/lifeline.ts';
+import {
+  extractJsonObject,
+  runProfileLlmJson,
+  runQaLlm,
+} from './server/llmClient.ts';
+import { parseNatalV1Dump } from './server/natalParser.ts';
+import {
+  buildAdGenerationPrompt,
+  buildAllPromptBlueprints,
+  buildMdGenerationPrompt,
+  buildPdLedgerPrompt,
+  buildRuntimeQaPrompt,
+  inferRelevantDomains,
+} from './server/prompts.ts';
+import {
+  ensureDataDirectories,
+  listProfileCaches,
+  listSavedProfiles,
+  loadProfileBundle,
+  makeAdKey,
+  readAdCache,
+  readMdCache,
+  readPdLedger,
+  readProfileArtifactRaw,
+  readSampleNatalDump,
+  readSettings,
+  readTransitBundle,
+  saveAdCache,
+  saveMdCache,
+  savePdLedger,
+  saveSettings,
+  saveTransitBundle,
+  validatePersonId,
+  writeNatalDictionaryBundle,
+} from './server/storage.ts';
+import {
+  extractPdTransitSlice,
+  mergeTransitChunks,
+  readSampleTransitDump,
+  sliceDateRangeIntoChunks,
+  stripMoonFromTransitDump,
+} from './server/transitProcessor.ts';
+
+const PORT = 3000;
+const VALID_DOMAIN_IDS = new Set<DomainId>(LIFELINE_DOMAINS.map((d) => d.id));
+
+function validateHttpUrl(rawUrl: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`Invalid URL: "${rawUrl}"`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Only http:// and https:// endpoint URLs are allowed.');
+  }
+  return parsed;
+}
+
+function validateModelProfile(val: unknown): ModelProfileId {
+  return val === 'anthropic' ? 'anthropic' : 'gemini';
+}
+
+function validateAgeBracket(ageFromRaw: unknown, ageToRaw: unknown) {
+  const from = Number(ageFromRaw);
+  const to = Number(ageToRaw);
+  if (!Number.isFinite(from) || !Number.isFinite(to) || from < 0 || to < from || to > 120) {
+    throw new Error('Enter a valid approximate Age Bracket (e.g., 48 to 52) for cache generation.');
+  }
+  return { from, to };
+}
+
+async function startServer() {
+  ensureDataDirectories();
+  const app = express();
+  app.use(express.json({ limit: '10mb' }));
+
+  // Settings routes
+  app.get('/api/settings', (_req, res) => {
+    res.json(readSettings());
+  });
+
+  app.put('/api/settings', (req, res) => {
+    try {
+      const body = req.body || {};
+      if (body.natalEndpointTemplate) {
+        validateHttpUrl(String(body.natalEndpointTemplate).replace('{personId}', 'NV1-TEST'));
+      }
+      if (body.transitEndpointTemplate) {
+        validateHttpUrl(
+          String(body.transitEndpointTemplate)
+            .replace('{personId}', 'NV1-TEST')
+            .replace('{from}', 'June+2026')
+            .replace('{to}', 'June+2027')
+        );
+      }
+      if (body.anthropicBaseUrl && String(body.anthropicBaseUrl).trim()) {
+        validateHttpUrl(String(body.anthropicBaseUrl).trim());
+      }
+      if (body.privateLlmBaseUrl && String(body.privateLlmBaseUrl).trim()) {
+        validateHttpUrl(String(body.privateLlmBaseUrl).trim());
+      }
+      const saved = saveSettings(body);
+      res.json(saved);
+    } catch (err) {
+      res
+        .status(400)
+        .json({ error: err instanceof Error ? err.message : 'Failed to save settings.' });
+    }
+  });
+
+  // List onboarded profiles
+  app.get('/api/profiles', (_req, res) => {
+    res.json({ profiles: listSavedProfiles() });
+  });
+
+  // Onboard person_id ONLY (NO age bracket here — age lives inside MD/AD Cache runs)
+  app.post('/api/profiles/onboard', async (req, res) => {
+    try {
+      const body = req.body || {};
+      const personId = validatePersonId(String(body.personId || ''));
+
+      const sourceMode: 'rest' | 'raw' | 'sample' =
+        body.sourceMode === 'raw' ? 'raw' : body.sourceMode === 'sample' ? 'sample' : 'rest';
+
+      const settings = readSettings();
+      let rawDumpText = '';
+      let restSourceEndpoint = settings.natalEndpointTemplate.replace(
+        '{personId}',
+        encodeURIComponent(personId)
+      );
+
+      if (sourceMode === 'sample') {
+        rawDumpText = readSampleNatalDump();
+        restSourceEndpoint = 'workspace-sample://NV1-XMHEB8';
+      } else if (sourceMode === 'raw') {
+        rawDumpText = String(body.rawDumpText || '').trim();
+        if (!rawDumpText) {
+          res.status(400).json({ error: 'Paste the plain-text NATAL_V1 dump to ingest.' });
+          return;
+        }
+        restSourceEndpoint = 'manual-raw-paste';
+      } else {
+        const targetUrl = validateHttpUrl(restSourceEndpoint);
+        if (
+          (targetUrl.hostname === 'localhost' || targetUrl.hostname === '127.0.0.1') &&
+          String(targetUrl.port || '80') === String(PORT) &&
+          targetUrl.pathname.startsWith('/api/natal/')
+        ) {
+          res.status(502).json({
+            error: `The configured Natal endpoint (${targetUrl.toString()}) points to port ${PORT}, which is currently serving Lifeline itself. Update the Natal REST Endpoint in Settings to your external REST server, or use "Sample NV1-XMHEB8" / "Paste NATAL_V1".`,
+          });
+          return;
+        }
+
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 15000);
+        try {
+          const upstream = await fetch(targetUrl.toString(), { signal: controller.signal });
+          if (!upstream.ok) {
+            throw new Error(`Natal REST endpoint returned HTTP ${upstream.status}`);
+          }
+          rawDumpText = await upstream.text();
+        } finally {
+          clearTimeout(timeout);
+        }
+      }
+
+      if (!rawDumpText.includes('[NATAL PROFILE IDENTIFIER') && !rawDumpText.includes('[D1 RASHI CHART')) {
+        res.status(422).json({
+          error:
+            'Input does not match NATAL_V1 dump format (missing [NATAL PROFILE IDENTIFIER] or [D1 RASHI CHART]).',
+        });
+        return;
+      }
+
+      const parsed = parseNatalV1Dump(rawDumpText, personId);
+      writeNatalDictionaryBundle({
+        personId,
+        sourceMode,
+        restSourceEndpoint,
+        rawDumpText,
+        parsed,
+      });
+
+      const bundle = loadProfileBundle(personId);
+      res.json(bundle);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Onboarding failed.' });
+    }
+  });
+
+  // Load full Layer 1 bundle for an onboarded person_id
+  app.get('/api/profiles/:personId', (req, res) => {
+    try {
+      const bundle = loadProfileBundle(req.params.personId);
+      res.json(bundle);
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : 'Profile not found.' });
+    }
+  });
+
+  // Read individual dictionary artifact file
+  app.get('/api/profiles/:personId/artifact', (req, res) => {
+    try {
+      const file = String(req.query.file || '');
+      const result = readProfileArtifactRaw(req.params.personId, file);
+      res.setHeader('Content-Type', result.contentType);
+      res.send(result.content);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Artifact read error.' });
+    }
+  });
+
+  // List all transit bundles and dual-profile caches (Gemini vs Anthropic)
+  app.get('/api/profiles/:personId/caches', (req, res) => {
+    try {
+      const caches = listProfileCaches(req.params.personId);
+      res.json(caches);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to list caches.' });
+    }
+  });
+
+  // Preview all 4 prompts (MD, AD, PD Event-Trigger Ledger, Downstream Runtime QA)
+  app.post('/api/profiles/:personId/prompts/preview', (req, res) => {
+    try {
+      const bundle = loadProfileBundle(req.params.personId);
+      const body = req.body || {};
+      const ageFrom = Number(body.ageFrom ?? 48);
+      const ageTo = Number(body.ageTo ?? 52);
+
+      const defaultMd = bundle.dashaMasterTree.mahadashas[3] || bundle.dashaMasterTree.mahadashas[0];
+      const mdLord = String(body.mdLord || defaultMd?.mdLord || 'Venus');
+      const matchedMd =
+        bundle.dashaMasterTree.mahadashas.find((m) => m.mdLord.toLowerCase() === mdLord.toLowerCase()) ||
+        defaultMd;
+      const defaultAd = matchedMd?.ads[6] || matchedMd?.ads[0];
+      const adLord = String(body.adLord || defaultAd?.adLord || 'Saturn');
+      const matchedAd =
+        matchedMd?.ads.find((a) => a.adLord.toLowerCase() === adLord.toLowerCase()) || defaultAd;
+      const defaultPd = matchedAd?.pds[1] || matchedAd?.pds[0];
+      const pdLord = String(body.pdLord || defaultPd?.pdLord || 'Mercury');
+
+      const blueprints = buildAllPromptBlueprints({
+        natalCore: bundle.natalCore,
+        houseStrength: bundle.houseStrengthAndStars,
+        balas: bundle.ashtakavargaAndBalas,
+        dashaTree: bundle.dashaMasterTree,
+        vargas: bundle.vargasCatalog,
+        ageBracket: { from: ageFrom, to: ageTo },
+        mdLord: matchedMd?.mdLord || mdLord,
+        adLord: matchedAd?.adLord || adLord,
+        pdLord,
+      });
+
+      res.json({
+        personId: bundle.profile.personId,
+        ageBracket: { from: ageFrom, to: ageTo },
+        selectedWindow: {
+          mdLord: matchedMd?.mdLord || mdLord,
+          adLord: matchedAd?.adLord || adLord,
+          pdLord,
+        },
+        blueprints,
+      });
+    } catch (err) {
+      res
+        .status(400)
+        .json({ error: err instanceof Error ? err.message : 'Failed to build prompt previews.' });
+    }
+  });
+
+  // Ingest Transit Dump (Sample / Raw Paste / Chunked <=12-month REST calls) + Strip Moon for AD/MD macro
+  app.post('/api/profiles/:personId/transits/ingest', async (req, res) => {
+    try {
+      const bundle = loadProfileBundle(req.params.personId);
+      const body = req.body || {};
+      const mdLord = String(body.mdLord || 'Venus');
+      const adLord = String(body.adLord || 'Saturn');
+      const sourceMode: 'rest' | 'raw' | 'sample' =
+        body.sourceMode === 'raw' ? 'raw' : body.sourceMode === 'sample' ? 'sample' : 'rest';
+
+      const matchedMd = bundle.dashaMasterTree.mahadashas.find(
+        (m) => m.mdLord.toLowerCase() === mdLord.toLowerCase()
+      );
+      const matchedAd = matchedMd?.ads.find(
+        (a) => a.adLord.toLowerCase() === adLord.toLowerCase()
+      );
+
+      const fromDate = String(body.fromDate || matchedAd?.startDate || '2026-06-01');
+      const toDate = String(body.toDate || matchedAd?.endDate || '2027-08-31');
+
+      let rawMerged = '';
+      let chunkCount = 1;
+
+      if (sourceMode === 'sample') {
+        rawMerged = readSampleTransitDump();
+      } else if (sourceMode === 'raw') {
+        rawMerged = String(body.rawTransitText || '').trim();
+        if (!rawMerged) {
+          res.status(400).json({ error: 'Paste plain-text Transit dump content to ingest.' });
+          return;
+        }
+      } else {
+        const settings = readSettings();
+        const chunks = sliceDateRangeIntoChunks(
+          fromDate,
+          toDate,
+          settings.maxMonthsPerTransitChunk
+        );
+        chunkCount = chunks.length;
+
+        const fetchedChunks: string[] = [];
+        for (const chunk of chunks) {
+          const urlStr = settings.transitEndpointTemplate
+            .replace('{personId}', encodeURIComponent(bundle.profile.personId))
+            .replace('{from}', encodeURIComponent(chunk.fromLabel))
+            .replace('{to}', encodeURIComponent(chunk.toLabel));
+
+          const targetUrl = validateHttpUrl(urlStr);
+          if (
+            (targetUrl.hostname === 'localhost' || targetUrl.hostname === '127.0.0.1') &&
+            String(targetUrl.port || '80') === String(PORT) &&
+            targetUrl.pathname.startsWith('/api/transit')
+          ) {
+            res.status(502).json({
+              error: `Transit REST endpoint (${targetUrl.toString()}) points to port ${PORT}, which is running Lifeline itself. Point Settings to your external ephemeris REST host or use Sample Transit / Paste Raw.`,
+            });
+            return;
+          }
+
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 30000);
+          try {
+            const upstream = await fetch(targetUrl.toString(), { signal: controller.signal });
+            if (!upstream.ok) {
+              throw new Error(
+                `Transit REST chunk ${chunk.chunkIndex} (${chunk.fromLabel}..${chunk.toLabel}) returned HTTP ${upstream.status}`
+              );
+            }
+            fetchedChunks.push(await upstream.text());
+          } finally {
+            clearTimeout(timeout);
+          }
+        }
+        rawMerged = mergeTransitChunks(fetchedChunks);
+      }
+
+      if (!rawMerged.includes('[TRANSIT DUMP HEADER]') && !rawMerged.includes('=== MONTH')) {
+        res.status(422).json({
+          error:
+            'Transit input does not match expected Gochara transit dump format (missing [TRANSIT DUMP HEADER] or === MONTH blocks).',
+        });
+        return;
+      }
+
+      const stripped = stripMoonFromTransitDump(rawMerged);
+      const adKey = makeAdKey(mdLord, adLord);
+      const metadata: TransitBundleMetadata = {
+        adKey,
+        mdLord,
+        adLord,
+        fromDate,
+        toDate,
+        chunkCount,
+        sourceMode,
+        rawBytes: stripped.rawBytes,
+        noMoonBytes: stripped.noMoonBytes,
+        compressionRatioPercent: stripped.compressionRatioPercent,
+        monthsFound: stripped.monthsFound,
+        updatedAt: new Date().toISOString(),
+      };
+
+      saveTransitBundle({
+        personId: bundle.profile.personId,
+        adKey,
+        metadata,
+        rawMerged,
+        noMoonMacro: stripped.cleanedText,
+      });
+
+      res.json({ metadata });
+    } catch (err) {
+      res
+        .status(400)
+        .json({ error: err instanceof Error ? err.message : 'Transit ingestion failed.' });
+    }
+  });
+
+  // Execute Layer 2: MD Cache Generation (Gemini or Anthropic profile, with Age Bracket)
+  app.post('/api/profiles/:personId/execute/md', async (req, res) => {
+    try {
+      const bundle = loadProfileBundle(req.params.personId);
+      const body = req.body || {};
+      const modelProfile = validateModelProfile(body.modelProfile);
+      const ageBracket = validateAgeBracket(body.ageFrom, body.ageTo);
+      const mdLord = String(body.mdLord || 'Venus');
+      const includeNoMoonTransit = Boolean(body.includeNoMoonTransit);
+
+      const matchedMd = bundle.dashaMasterTree.mahadashas.find(
+        (m) => m.mdLord.toLowerCase() === mdLord.toLowerCase()
+      );
+      if (!matchedMd) {
+        res.status(400).json({ error: `Mahadasha "${mdLord}" was not found in Dasha tree.` });
+        return;
+      }
+
+      let noMoonMacroTransit: string | undefined;
+      if (includeNoMoonTransit) {
+        const caches = listProfileCaches(bundle.profile.personId);
+        const matchingTransit = caches.transits.find(
+          (t) => t.mdLord.toLowerCase() === matchedMd.mdLord.toLowerCase()
+        );
+        if (matchingTransit) {
+          noMoonMacroTransit = readTransitBundle(
+            bundle.profile.personId,
+            matchingTransit.adKey
+          )?.noMoonMacro;
+        }
+      }
+
+      const built = buildMdGenerationPrompt({
+        natalCore: bundle.natalCore,
+        houseStrength: bundle.houseStrengthAndStars,
+        balas: bundle.ashtakavargaAndBalas,
+        dashaTree: bundle.dashaMasterTree,
+        vargas: bundle.vargasCatalog,
+        mdLord: matchedMd.mdLord,
+        ageBracket,
+        noMoonMacroTransit,
+      });
+
+      const { data, modelUsed } = await runProfileLlmJson<MdCacheArtifact>({
+        modelProfile,
+        systemInstruction: built.systemInstruction,
+        userPrompt: built.userPrompt,
+      });
+
+      const artifact: MdCacheArtifact = {
+        ...data,
+        layer: 'LAYER_2_MD_CACHE',
+        modelProfile,
+        modelUsed,
+        profileCode: bundle.profile.personId,
+        mdLord: matchedMd.mdLord,
+        mdSpan: `${matchedMd.startDate}..${matchedMd.endDate}`,
+        ageBracket,
+        generatedAt: new Date().toISOString(),
+        transitIncluded: Boolean(noMoonMacroTransit),
+      };
+
+      saveMdCache(bundle.profile.personId, artifact);
+      res.json({ artifact });
+    } catch (err) {
+      res
+        .status(500)
+        .json({ error: err instanceof Error ? err.message : 'MD Cache generation failed.' });
+    }
+  });
+
+  // Execute Layer 3: AD Cache Generation (Gemini or Anthropic profile, with Age Bracket + optional No-Moon Macro Transit)
+  app.post('/api/profiles/:personId/execute/ad', async (req, res) => {
+    try {
+      const bundle = loadProfileBundle(req.params.personId);
+      const body = req.body || {};
+      const modelProfile = validateModelProfile(body.modelProfile);
+      const ageBracket = validateAgeBracket(body.ageFrom, body.ageTo);
+      const mdLord = String(body.mdLord || 'Venus');
+      const adLord = String(body.adLord || 'Saturn');
+      const includeNoMoonTransit = body.includeNoMoonTransit !== false;
+
+      const matchedMd = bundle.dashaMasterTree.mahadashas.find(
+        (m) => m.mdLord.toLowerCase() === mdLord.toLowerCase()
+      );
+      const matchedAd = matchedMd?.ads.find(
+        (a) => a.adLord.toLowerCase() === adLord.toLowerCase()
+      );
+      if (!matchedMd || !matchedAd) {
+        res.status(400).json({ error: `AD "${mdLord} > ${adLord}" not found in Dasha tree.` });
+        return;
+      }
+
+      const mdCache = readMdCache(bundle.profile.personId, modelProfile, matchedMd.mdLord);
+      const adKey = makeAdKey(matchedMd.mdLord, matchedAd.adLord);
+      const transitBundle = includeNoMoonTransit
+        ? readTransitBundle(bundle.profile.personId, adKey)
+        : null;
+
+      const built = buildAdGenerationPrompt({
+        natalCore: bundle.natalCore,
+        houseStrength: bundle.houseStrengthAndStars,
+        balas: bundle.ashtakavargaAndBalas,
+        dashaTree: bundle.dashaMasterTree,
+        vargas: bundle.vargasCatalog,
+        mdLord: matchedMd.mdLord,
+        adLord: matchedAd.adLord,
+        ageBracket,
+        mdCache,
+        noMoonMacroTransit: transitBundle?.noMoonMacro,
+      });
+
+      const { data, modelUsed } = await runProfileLlmJson<AdCacheArtifact>({
+        modelProfile,
+        systemInstruction: built.systemInstruction,
+        userPrompt: built.userPrompt,
+      });
+
+      const artifact: AdCacheArtifact = {
+        ...data,
+        layer: 'LAYER_3_AD_CACHE',
+        modelProfile,
+        modelUsed,
+        profileCode: bundle.profile.personId,
+        mdLord: matchedMd.mdLord,
+        adLord: matchedAd.adLord,
+        adSpan: `${matchedAd.startDate}..${matchedAd.endDate}`,
+        ageBracket,
+        generatedAt: new Date().toISOString(),
+        transitIncluded: Boolean(transitBundle),
+      };
+
+      saveAdCache(bundle.profile.personId, artifact);
+      res.json({ artifact });
+    } catch (err) {
+      res
+        .status(500)
+        .json({ error: err instanceof Error ? err.message : 'AD Cache generation failed.' });
+    }
+  });
+
+  // Execute Layer 4/5: PD Event-Trigger Ledger across all PDs in the AD (or single PD merged into AD Ledger)
+  app.post('/api/profiles/:personId/execute/pd-ledger', async (req, res) => {
+    try {
+      const bundle = loadProfileBundle(req.params.personId);
+      const body = req.body || {};
+      const modelProfile = validateModelProfile(body.modelProfile);
+      const mdLord = String(body.mdLord || 'Venus');
+      const adLord = String(body.adLord || 'Saturn');
+      const pdScope = body.pdScope === 'single' ? 'single' : 'all';
+      const targetPdIndex = body.pdIndex ? Number(body.pdIndex) : null;
+
+      const matchedMd = bundle.dashaMasterTree.mahadashas.find(
+        (m) => m.mdLord.toLowerCase() === mdLord.toLowerCase()
+      );
+      const matchedAd = matchedMd?.ads.find(
+        (a) => a.adLord.toLowerCase() === adLord.toLowerCase()
+      );
+      if (!matchedMd || !matchedAd) {
+        res.status(400).json({ error: `AD "${mdLord} > ${adLord}" not found in Dasha tree.` });
+        return;
+      }
+
+      const adKey = makeAdKey(matchedMd.mdLord, matchedAd.adLord);
+      const transitBundle = readTransitBundle(bundle.profile.personId, adKey);
+      if (!transitBundle) {
+        res.status(400).json({
+          error: `No Transit Bundle found for ${matchedMd.mdLord} > ${matchedAd.adLord}. Load Sample Transit or fetch chunked transits first so PD Moon triggers are grounded.`,
+        });
+        return;
+      }
+
+      const adCache = readAdCache(
+        bundle.profile.personId,
+        modelProfile,
+        matchedMd.mdLord,
+        matchedAd.adLord
+      );
+
+      let pdsToRun = matchedAd.pds;
+      if (pdScope === 'single' && targetPdIndex) {
+        pdsToRun = matchedAd.pds.filter((p) => p.index === targetPdIndex);
+      } else {
+        // When running across the AD, prioritize PDs that overlap the loaded transit window (or all if full AD loaded)
+        const overlapPds = matchedAd.pds.filter((p) => {
+          const slice = extractPdTransitSlice(
+            transitBundle.rawMerged,
+            p.startDate,
+            p.endDate,
+            true
+          );
+          return slice.overlappingMonths.length > 0;
+        });
+        if (overlapPds.length > 0) {
+          pdsToRun = overlapPds;
+        }
+      }
+
+      if (pdsToRun.length === 0) {
+        res.status(400).json({
+          error: 'No PD slices matched the selected scope or uploaded transit window.',
+        });
+        return;
+      }
+
+      const existingLedger = readPdLedger(
+        bundle.profile.personId,
+        modelProfile,
+        matchedMd.mdLord,
+        matchedAd.adLord
+      );
+
+      const processedMap = new Map<
+        number,
+        {
+          pdIndex: number;
+          pdLord: string;
+          pdSpan: string;
+          triggerCount: number;
+          pdCapabilitySummary: string;
+        }
+      >();
+      let mergedTriggers: EventTriggerEntry[] = [];
+
+      if (pdScope === 'single' && existingLedger) {
+        for (const p of existingLedger.pdsProcessed) processedMap.set(p.pdIndex, p);
+        mergedTriggers = existingLedger.triggers.filter(
+          (t) => !pdsToRun.some((p) => p.index === t.pdIndex)
+        );
+      }
+
+      const adMacroNoMoonSummary = transitBundle.noMoonMacro.slice(0, 12000);
+      let lastModelUsed = '';
+
+      for (const pdNode of pdsToRun) {
+        const pdSlice = extractPdTransitSlice(
+          transitBundle.rawMerged,
+          pdNode.startDate,
+          pdNode.endDate,
+          true
+        );
+
+        const built = buildPdLedgerPrompt({
+          natalCore: bundle.natalCore,
+          houseStrength: bundle.houseStrengthAndStars,
+          balas: bundle.ashtakavargaAndBalas,
+          vargas: bundle.vargasCatalog,
+          mdLord: matchedMd.mdLord,
+          adLord: matchedAd.adLord,
+          pdNode,
+          adCache,
+          adMacroNoMoonSummary,
+          pdTransitWithMoon: pdSlice.sliceText,
+        });
+
+        const { data, modelUsed } = await runProfileLlmJson<{
+          pdCapabilitySummary?: string;
+          triggers?: Array<Partial<EventTriggerEntry>>;
+        }>({
+          modelProfile,
+          systemInstruction: built.systemInstruction,
+          userPrompt: built.userPrompt,
+        });
+
+        lastModelUsed = modelUsed;
+        const normalizedTriggers: EventTriggerEntry[] = (data.triggers || []).map((t, idx) => {
+          const dom = VALID_DOMAIN_IDS.has(t.domainId as DomainId)
+            ? (t.domainId as DomainId)
+            : 'career';
+          const rawPol = String(t.polarity || 'Mixed');
+          const polarity: EventTriggerEntry['polarity'] =
+            rawPol === 'Breakthrough' ||
+            rawPol === 'Supportive' ||
+            rawPol === 'Caution' ||
+            rawPol === 'Friction'
+              ? rawPol
+              : 'Mixed';
+
+          return {
+            triggerId:
+              t.triggerId ||
+              `PD${pdNode.index}-${pdNode.pdLord.slice(0, 3).toUpperCase()}-${String(idx + 1).padStart(3, '0')}`,
+            pdIndex: pdNode.index,
+            pdLord: pdNode.pdLord,
+            domainId: dom,
+            scenarioId: String(t.scenarioId || 'S1.1'),
+            corridorId: String(t.corridorId || `${matchedMd.mdLord.slice(0, 3).toUpperCase()}-${matchedAd.adLord.slice(0, 3).toUpperCase()}`),
+            dateWindow: String(t.dateWindow || `${pdNode.startDate}..${pdNode.endDate}`),
+            primaryTrigger: String(t.primaryTrigger || 'PAR / Gate Hit'),
+            lunarContext: String(t.lunarContext || 'Moon Restored'),
+            polarity,
+            eventDescription: String(t.eventDescription || ''),
+          };
+        });
+
+        processedMap.set(pdNode.index, {
+          pdIndex: pdNode.index,
+          pdLord: pdNode.pdLord,
+          pdSpan: `${pdNode.startDate}..${pdNode.endDate}`,
+          triggerCount: normalizedTriggers.length,
+          pdCapabilitySummary:
+            data.pdCapabilitySummary || `Full natal & transit capability for ${pdNode.pdLord} PD.`,
+        });
+        mergedTriggers.push(...normalizedTriggers);
+      }
+
+      const pdsProcessed = Array.from(processedMap.values()).sort(
+        (a, b) => a.pdIndex - b.pdIndex
+      );
+
+      const ledger: PdLedgerArtifact = {
+        layer: 'LAYER_4_5_AD_LEDGER',
+        modelProfile,
+        modelUsed: lastModelUsed || modelProfile,
+        profileCode: bundle.profile.personId,
+        mdLord: matchedMd.mdLord,
+        adLord: matchedAd.adLord,
+        adSpan: `${matchedAd.startDate}..${matchedAd.endDate}`,
+        generatedAt: new Date().toISOString(),
+        pdsProcessed,
+        totalTriggers: mergedTriggers.length,
+        triggers: mergedTriggers,
+      };
+
+      savePdLedger(bundle.profile.personId, ledger);
+      res.json({ ledger, pdsRunNow: pdsToRun.length });
+    } catch (err) {
+      res
+        .status(500)
+        .json({ error: err instanceof Error ? err.message : 'PD Event Ledger generation failed.' });
+    }
+  });
+
+  // Downstream Runtime Q&A across ALL PDs in an AD Event-Trigger Ledger (Gemini / Anthropic / Private LLM)
+  app.post('/api/profiles/:personId/qa', async (req, res) => {
+    try {
+      const bundle = loadProfileBundle(req.params.personId);
+      const body = req.body || {};
+      const modelProfile = validateModelProfile(body.modelProfile);
+      const mdLord = String(body.mdLord || 'Venus');
+      const adLord = String(body.adLord || 'Saturn');
+      const question = String(body.question || '').trim();
+      if (!question) {
+        res.status(400).json({ error: 'Enter a question to query the Event-Trigger Ledger.' });
+        return;
+      }
+
+      const ledger = readPdLedger(bundle.profile.personId, modelProfile, mdLord, adLord);
+      if (!ledger) {
+        res.status(404).json({
+          error: `No ${modelProfile.toUpperCase()} PD Event-Trigger Ledger exists yet for ${mdLord} > ${adLord}. Generate the PD Ledger in Pipeline first.`,
+        });
+        return;
+      }
+
+      const adCache = readAdCache(bundle.profile.personId, modelProfile, mdLord, adLord);
+      const settings = readSettings();
+      const providerOverride =
+        body.providerOverride === 'anthropic' ||
+        body.providerOverride === 'private' ||
+        body.providerOverride === 'gemini'
+          ? body.providerOverride
+          : settings.qaProvider;
+
+      const domainFilter = String(body.domainFilter || 'auto');
+      const filteredDomains: DomainId[] =
+        domainFilter !== 'auto' && VALID_DOMAIN_IDS.has(domainFilter as DomainId)
+          ? [domainFilter as DomainId]
+          : inferRelevantDomains(question);
+
+      let filteredTriggers = ledger.triggers.filter((t) =>
+        filteredDomains.includes(t.domainId)
+      );
+      if (filteredTriggers.length === 0) {
+        filteredTriggers = ledger.triggers;
+      }
+      // Cap cleanly for smaller private LLM context windows while preserving chronological multi-PD span
+      if (filteredTriggers.length > 150) {
+        filteredTriggers = filteredTriggers.slice(0, 150);
+      }
+
+      const built = buildRuntimeQaPrompt({
+        question,
+        profileCode: bundle.profile.personId,
+        modelProfileLabel: `${modelProfile.toUpperCase()} (${ledger.modelUsed})`,
+        adCache,
+        ledger,
+        filteredDomains,
+        filteredTriggers,
+      });
+
+      const qaResult = await runQaLlm({
+        provider: providerOverride,
+        systemInstruction: built.systemInstruction,
+        userPrompt: built.userPrompt,
+      });
+
+      const parsedAnswer = extractJsonObject<{
+        verdictSummary: string;
+        supportedInAd: boolean;
+        matchedDomainIds: string[];
+        matchedScenarioIds: string[];
+        recommendedWindows: Array<{
+          pdLabel: string;
+          dateWindow: string;
+          corridorId: string;
+          trigger: string;
+          meaning: string;
+        }>;
+        caveatsAndScenarios: string;
+      }>(qaResult.text);
+
+      res.json({
+        answer: parsedAnswer,
+        modelUsed: qaResult.modelUsed,
+        providerUsed: providerOverride,
+        sourceProfile: modelProfile,
+        matchedDomains: filteredDomains,
+        triggersScannedCount: filteredTriggers.length,
+        totalLedgerTriggers: ledger.totalTriggers,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Q&A query failed.' });
+    }
+  });
+
+  if (process.env.NODE_ENV === 'production') {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Lifeline server listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start Lifeline server:', err);
+  process.exit(1);
+});
