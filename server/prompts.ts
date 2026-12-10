@@ -502,6 +502,172 @@ export function buildPdLedgerPrompt(params: {
   };
 }
 
+export function buildConsolidatedPromptText(params: {
+  systemInstruction: string;
+  userPrompt: string;
+}): string {
+  return [
+    `[SYSTEM ROLE & STRICT RULES]`,
+    params.systemInstruction.trim(),
+    ``,
+    `================================================================================`,
+    ``,
+    params.userPrompt.trim(),
+    ``,
+    `================================================================================`,
+    `MANUAL FALLBACK OUTPUT RULES (CRITICAL):`,
+    `- Return ONLY ONE complete, valid JSON object matching the REQUIRED JSON OUTPUT FORMAT above.`,
+    `- Do NOT skip domains, scenarios, or truncate the JSON response.`,
+    `- You may paste your response directly back into Lifeline as-is.`,
+  ].join('\n');
+}
+
+export function buildConsolidatedPdDomainFallbackPrompt(params: {
+  natalCore: NatalCoreArtifact;
+  houseStrength: HouseStrengthAndStarsArtifact;
+  balas: AshtakavargaAndBalasArtifact;
+  vargas: VargasCatalogArtifact;
+  mdLord: string;
+  adLord: string;
+  pdsWithSlices: Array<{ pdNode: PdNode; pdTransitWithMoon: string }>;
+  domain: DomainDefinition;
+  adCache: AdCacheArtifact | null;
+  adMacroNoMoonSummary: string;
+}): { systemInstruction: string; userPrompt: string; outputSchemaJson: string } {
+  const {
+    natalCore,
+    houseStrength,
+    balas,
+    vargas,
+    mdLord,
+    adLord,
+    pdsWithSlices,
+    domain,
+    adCache,
+    adMacroNoMoonSummary,
+  } = params;
+
+  const domainVargas = Array.from(new Set(['D1', 'D9', ...domain.vargas, 'D60']));
+  const compactNatal = buildCompactNatalSlice(
+    natalCore,
+    houseStrength,
+    balas,
+    vargas,
+    domainVargas
+  );
+
+  const adDomainScenarios =
+    adCache?.domains.find((d) => d.domainId === domain.id)?.scenarios || [];
+
+  const perPdCharBudget = Math.max(
+    4500,
+    Math.floor(72000 / Math.max(1, pdsWithSlices.length))
+  );
+
+  const systemInstruction = [
+    `You are the Lifeline Layer-4/5 Consolidated Per-Domain PD Event-Trigger Ledger Engine for [${domain.name.toUpperCase()}] (${domain.id}.json).`,
+    `ARCHITECTURAL DESIGN RULES:`,
+    `1. SINGLE-DOMAIN DEDICATED EVENT LEDGER: Generate event triggers STRICTLY for domainId="${domain.id}" (${domain.name}) covering scenarios (${domain.scenarios.map((s) => s.id).join(', ')}).`,
+    `2. MOON TRANSITS ALWAYS INCLUDED AT PD LEVEL: Moon transits ([LUNAR], Tara Bala T1-T9, Chandra Bala, Chandrashtama, PAR Moon<->..., G1/G2/G3 Gates) ARE INCLUDED for each PD slice below.`,
+    `3. FULL NATAL CAPABILITY PER PD LORD: Evaluate each PD lord across houses owned, Drishti, conjunctions, dispositors, and ${domain.vargas.join(', ')}.`,
+    `4. BALANCED EVENT DENSITY ACROSS ALL INCLUDED PDs: Emit 8-15 concrete dated EventTriggerEntry items per included PD covering all applicable scenarios without truncating JSON.`,
+    `5. ZERO PII & EXACT PD INDEXING: Every trigger must include accurate pdIndex, pdLord, and dateWindow inside its PD span.`,
+  ].join('\n');
+
+  const pdSnapshots = pdsWithSlices
+    .map(({ pdNode }) => {
+      const pdBody = natalCore.bodies.find(
+        (b) => b.body.toLowerCase() === pdNode.pdLord.toLowerCase()
+      );
+      return `- PD #${pdNode.index} ${pdNode.pdLord} (${pdNode.startDate}..${pdNode.endDate}, ${pdNode.days}d): ${
+        pdBody
+          ? `Sits ${pdBody.sign} (${pdBody.housesLabel}, ${pdBody.nakshatra} P${pdBody.pada}) | Owns:${pdBody.owns.join(',') || '-'} | AspectsL:${pdBody.aspectsL.join(',') || '-'} | Dignity:${pdBody.dignity}`
+          : 'From Layer 1B'
+      }`;
+    })
+    .join('\n');
+
+  const pdTransitBlocks = pdsWithSlices
+    .map(({ pdNode, pdTransitWithMoon }) =>
+      [
+        `--- PD #${pdNode.index}: ${mdLord} > ${adLord} > ${pdNode.pdLord} (${pdNode.startDate}..${pdNode.endDate}) ---`,
+        pdTransitWithMoon.slice(0, perPdCharBudget),
+      ].join('\n')
+    )
+    .join('\n\n');
+
+  const outputSchemaObj = {
+    domainId: domain.id,
+    pdsProcessed: pdsWithSlices.map(({ pdNode }) => ({
+      pdIndex: pdNode.index,
+      pdLord: pdNode.pdLord,
+      pdSpan: `${pdNode.startDate}..${pdNode.endDate}`,
+      pdCapabilitySummary: `2-line capability summary for ${pdNode.pdLord} PD in ${domain.name}.`,
+    })),
+    triggers: [
+      {
+        triggerId: `PD${pdsWithSlices[0]?.pdNode.index || 1}-${domain.id.slice(0, 3).toUpperCase()}-001`,
+        pdIndex: pdsWithSlices[0]?.pdNode.index || 1,
+        pdLord: pdsWithSlices[0]?.pdNode.pdLord || 'Mercury',
+        domainId: domain.id,
+        scenarioId: domain.scenarios[0]?.id || 'S1.1',
+        corridorId: `${mdLord.slice(0, 3).toUpperCase()}-${adLord.slice(0, 3).toUpperCase()}-${domain.id.slice(0, 3).toUpperCase()}`,
+        dateWindow: `${pdsWithSlices[0]?.pdNode.startDate || ''}..${pdsWithSlices[0]?.pdNode.endDate || ''}`,
+        primaryTrigger: 'GATE_G2 + PAR Moon<->Jupiter',
+        lunarContext: 'Sampat T2 | CB:Fav',
+        polarity: 'Supportive | Breakthrough | Mixed | Caution | Friction',
+        eventDescription: `Concrete 2-line event trigger strictly for ${domain.name} in this date window.`,
+      },
+    ],
+  };
+
+  const outputSchemaJson = JSON.stringify(outputSchemaObj, null, 2);
+
+  const userPrompt = [
+    `### TASK: GENERATE CONSOLIDATED DOMAIN EVENT LEDGER FOR "${domain.id}.json" (${pdsWithSlices.length} PDs)`,
+    `Dasha Window: ${mdLord} MD > ${adLord} AD`,
+    `Target Domain: ${domain.name} (${domain.id}) | Houses: ${domain.houses.join(', ')} | Vargas: ${domain.vargas.join(', ')} | Karakas: ${domain.karakas.join(', ')}`,
+    ``,
+    `### ALL SCENARIOS INSIDE THIS DOMAIN`,
+    domain.scenarios.map((s) => `- ${s.id} (${s.label}): ${s.description}`).join('\n'),
+    ``,
+    `### INCLUDED PD SLICES & NATAL CAPABILITY`,
+    pdSnapshots,
+    ``,
+    `### LAYER-3 AD CONTEXT FOR ${domain.id.toUpperCase()}`,
+    JSON.stringify(
+      {
+        adChamber: adCache?.adChamber || `{{ADCHAMBER_${mdLord}_${adLord}}}`,
+        macroTransitHighlights: adCache?.macroTransitHighlights || [],
+        domainScenarios:
+          adDomainScenarios.length > 0
+            ? adDomainScenarios
+            : `{{AD_CACHE_SCENARIOS_FOR_${domain.id.toUpperCase()}}}`,
+      },
+      null,
+      2
+    ),
+    ``,
+    `### NATAL BLUEPRINT SLICE (DOMAIN VARGAS: ${domainVargas.join(', ')})`,
+    compactNatal,
+    ``,
+    `### AD MACRO TRANSITS (NO MOON — SLOW PLANETS CONTEXT)`,
+    adMacroNoMoonSummary || 'See slow planet sections inside PD slices below.',
+    ``,
+    `### PD TRANSIT SLICES (FULL MOON INCLUDED PER PD)`,
+    pdTransitBlocks,
+    ``,
+    `### REQUIRED JSON OUTPUT FORMAT (FOR ${domain.id}.json)`,
+    outputSchemaJson,
+  ].join('\n');
+
+  return {
+    systemInstruction,
+    userPrompt,
+    outputSchemaJson,
+  };
+}
+
 export function inferRelevantDomains(question: string): DomainId[] {
   const q = question.toLowerCase();
   const matched: DomainId[] = [];

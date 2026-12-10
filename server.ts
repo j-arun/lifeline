@@ -21,6 +21,8 @@ import { parseNatalV1Dump } from './server/natalParser.ts';
 import {
   buildAdGenerationPrompt,
   buildAllPromptBlueprints,
+  buildConsolidatedPdDomainFallbackPrompt,
+  buildConsolidatedPromptText,
   buildMdGenerationPrompt,
   buildPdLedgerPrompt,
   buildRuntimeQaPrompt,
@@ -45,6 +47,7 @@ import {
   saveSettings,
   saveTransitBundle,
   validatePersonId,
+  validateSafeKey,
   writeNatalDictionaryBundle,
 } from './server/storage.ts';
 import {
@@ -57,6 +60,15 @@ import {
 
 const PORT = Number(process.env.APP_PORT || 7001);
 const VALID_DOMAIN_IDS = new Set<DomainId>(LIFELINE_DOMAINS.map((d) => d.id));
+const inFlightTransitEnsures = new Map<
+  string,
+  Promise<{
+    metadata: TransitBundleMetadata;
+    rawMerged: string;
+    noMoonMacro: string;
+    alreadyCached: boolean;
+  }>
+>();
 
 function validateHttpUrl(rawUrl: string): URL {
   let parsed: URL;
@@ -289,25 +301,56 @@ async function startServer() {
     }
   });
 
-  // Ingest Transit Dump (Sample / Raw Paste / Chunked <=12-month REST calls) + Strip Moon for AD/MD macro
-  app.post('/api/profiles/:personId/transits/ingest', async (req, res) => {
-    try {
-      const bundle = loadProfileBundle(req.params.personId);
-      const body = req.body || {};
-      const mdLord = String(body.mdLord || 'Venus');
-      const adLord = String(body.adLord || 'Saturn');
-      const sourceMode: 'rest' | 'raw' | 'sample' =
-        body.sourceMode === 'raw' ? 'raw' : body.sourceMode === 'sample' ? 'sample' : 'rest';
+  async function ensureTransitBundleInBackground(params: {
+    bundle: ReturnType<typeof loadProfileBundle>;
+    mdLord: string;
+    adLord: string;
+    sourceModeOverride?: 'rest' | 'raw' | 'sample';
+    fromDateOverride?: string;
+    toDateOverride?: string;
+    rawTransitText?: string;
+    forceRefresh?: boolean;
+  }): Promise<{
+    metadata: TransitBundleMetadata;
+    rawMerged: string;
+    noMoonMacro: string;
+    alreadyCached: boolean;
+  }> {
+    const { bundle, mdLord, adLord } = params;
+    const matchedMd = bundle.dashaMasterTree.mahadashas.find(
+      (m) => m.mdLord.toLowerCase() === mdLord.toLowerCase()
+    );
+    const matchedAd = matchedMd?.ads.find(
+      (a) => a.adLord.toLowerCase() === adLord.toLowerCase()
+    );
 
-      const matchedMd = bundle.dashaMasterTree.mahadashas.find(
-        (m) => m.mdLord.toLowerCase() === mdLord.toLowerCase()
-      );
-      const matchedAd = matchedMd?.ads.find(
-        (a) => a.adLord.toLowerCase() === adLord.toLowerCase()
-      );
+    const resolvedMdLord = matchedMd?.mdLord || mdLord;
+    const resolvedAdLord = matchedAd?.adLord || adLord;
+    const adKey = makeAdKey(resolvedMdLord, resolvedAdLord);
 
-      const fromDate = String(body.fromDate || matchedAd?.startDate || '2026-06-01');
-      const toDate = String(body.toDate || matchedAd?.endDate || '2027-08-31');
+    if (!params.forceRefresh && !params.rawTransitText) {
+      const existing = readTransitBundle(bundle.profile.personId, adKey);
+      if (existing) {
+        return { ...existing, alreadyCached: true };
+      }
+    }
+
+    const inflightKey = `${bundle.profile.personId}:${adKey}`;
+    if (!params.forceRefresh && !params.rawTransitText && inFlightTransitEnsures.has(inflightKey)) {
+      return inFlightTransitEnsures.get(inflightKey)!;
+    }
+
+    const work = (async () => {
+      const fromDate = String(params.fromDateOverride || matchedAd?.startDate || '2026-06-01');
+      const toDate = String(params.toDateOverride || matchedAd?.endDate || '2027-08-31');
+
+      const sourceMode: 'rest' | 'raw' | 'sample' = params.rawTransitText
+        ? 'raw'
+        : params.sourceModeOverride
+          ? params.sourceModeOverride
+          : bundle.profile.sourceMode === 'sample'
+            ? 'sample'
+            : 'rest';
 
       let rawMerged = '';
       let chunkCount = 1;
@@ -315,10 +358,9 @@ async function startServer() {
       if (sourceMode === 'sample') {
         rawMerged = readSampleTransitDump();
       } else if (sourceMode === 'raw') {
-        rawMerged = String(body.rawTransitText || '').trim();
+        rawMerged = String(params.rawTransitText || '').trim();
         if (!rawMerged) {
-          res.status(400).json({ error: 'Paste plain-text Transit dump content to ingest.' });
-          return;
+          throw new Error('Paste plain-text Transit dump content to ingest.');
         }
       } else {
         const settings = readSettings();
@@ -342,10 +384,9 @@ async function startServer() {
             String(targetUrl.port || '80') === String(PORT) &&
             targetUrl.pathname.startsWith('/api/transit')
           ) {
-            res.status(502).json({
-              error: `Transit REST endpoint (${targetUrl.toString()}) points to port ${PORT}, which is running Lifeline itself. Point Settings to your external ephemeris REST host or use Sample Transit / Paste Raw.`,
-            });
-            return;
+            throw new Error(
+              `Transit REST endpoint (${targetUrl.toString()}) points to port ${PORT}, which is running Lifeline itself. Point Settings to your external ephemeris REST host.`
+            );
           }
 
           const controller = new AbortController();
@@ -366,19 +407,16 @@ async function startServer() {
       }
 
       if (!rawMerged.includes('[TRANSIT DUMP HEADER]') && !rawMerged.includes('=== MONTH')) {
-        res.status(422).json({
-          error:
-            'Transit input does not match expected Gochara transit dump format (missing [TRANSIT DUMP HEADER] or === MONTH blocks).',
-        });
-        return;
+        throw new Error(
+          'Transit input does not match expected Gochara transit dump format (missing [TRANSIT DUMP HEADER] or === MONTH blocks).'
+        );
       }
 
       const stripped = stripMoonFromTransitDump(rawMerged);
-      const adKey = makeAdKey(mdLord, adLord);
       const metadata: TransitBundleMetadata = {
         adKey,
-        mdLord,
-        adLord,
+        mdLord: resolvedMdLord,
+        adLord: resolvedAdLord,
         fromDate,
         toDate,
         chunkCount,
@@ -398,7 +436,66 @@ async function startServer() {
         noMoonMacro: stripped.cleanedText,
       });
 
-      res.json({ metadata });
+      return {
+        metadata,
+        rawMerged,
+        noMoonMacro: stripped.cleanedText,
+        alreadyCached: false,
+      };
+    })();
+
+    inFlightTransitEnsures.set(inflightKey, work);
+    try {
+      return await work;
+    } finally {
+      inFlightTransitEnsures.delete(inflightKey);
+    }
+  }
+
+  // Silent Background Transit Ensure (called automatically when selecting AD or firing AD/PD)
+  app.post('/api/profiles/:personId/transits/ensure', async (req, res) => {
+    try {
+      const bundle = loadProfileBundle(req.params.personId);
+      const body = req.body || {};
+      const mdLord = String(body.mdLord || 'Venus');
+      const adLord = String(body.adLord || 'Saturn');
+      const result = await ensureTransitBundleInBackground({
+        bundle,
+        mdLord,
+        adLord,
+        rawTransitText: typeof body.rawTransitText === 'string' ? body.rawTransitText : undefined,
+        forceRefresh: Boolean(body.forceRefresh),
+      });
+      res.json({ metadata: result.metadata, alreadyCached: result.alreadyCached });
+    } catch (err) {
+      res
+        .status(502)
+        .json({ error: err instanceof Error ? err.message : 'Background transit fetch failed.' });
+    }
+  });
+
+  // Ingest Transit Dump (Backwards-compatible route + optional manual raw override)
+  app.post('/api/profiles/:personId/transits/ingest', async (req, res) => {
+    try {
+      const bundle = loadProfileBundle(req.params.personId);
+      const body = req.body || {};
+      const mdLord = String(body.mdLord || 'Venus');
+      const adLord = String(body.adLord || 'Saturn');
+      const sourceMode: 'rest' | 'raw' | 'sample' =
+        body.sourceMode === 'raw' ? 'raw' : body.sourceMode === 'sample' ? 'sample' : 'rest';
+
+      const result = await ensureTransitBundleInBackground({
+        bundle,
+        mdLord,
+        adLord,
+        sourceModeOverride: sourceMode,
+        fromDateOverride: body.fromDate ? String(body.fromDate) : undefined,
+        toDateOverride: body.toDate ? String(body.toDate) : undefined,
+        rawTransitText: sourceMode === 'raw' ? String(body.rawTransitText || '') : undefined,
+        forceRefresh: true,
+      });
+
+      res.json({ metadata: result.metadata });
     } catch (err) {
       res
         .status(400)
@@ -520,8 +617,12 @@ async function startServer() {
         return;
       }
 
-      const adKey = makeAdKey(matchedMd.mdLord, matchedAd.adLord);
-      const transitBundle = readTransitBundle(bundle.profile.personId, adKey);
+      // Automatically ensure non-moon transits in the background without requiring Step 2
+      const transitBundle = await ensureTransitBundleInBackground({
+        bundle,
+        mdLord: matchedMd.mdLord,
+        adLord: matchedAd.adLord,
+      });
 
       const built = buildAdGenerationPrompt({
         natalCore: bundle.natalCore,
@@ -533,7 +634,7 @@ async function startServer() {
         adLord: matchedAd.adLord,
         ageBracket,
         mdCache,
-        noMoonMacroTransit: transitBundle?.noMoonMacro,
+        noMoonMacroTransit: transitBundle.noMoonMacro,
         customPrompt,
       });
 
@@ -596,14 +697,12 @@ async function startServer() {
         return;
       }
 
-      const adKey = makeAdKey(matchedMd.mdLord, matchedAd.adLord);
-      const transitBundle = readTransitBundle(bundle.profile.personId, adKey);
-      if (!transitBundle) {
-        res.status(400).json({
-          error: `No Transit Bundle found for ${matchedMd.mdLord} > ${matchedAd.adLord}. Load Sample Transit or fetch chunked transits first.`,
-        });
-        return;
-      }
+      // Automatically ensure full-Moon + non-Moon transit bundle in background
+      const transitBundle = await ensureTransitBundleInBackground({
+        bundle,
+        mdLord: matchedMd.mdLord,
+        adLord: matchedAd.adLord,
+      });
 
       const mdCache = readMdCache(bundle.profile.personId, modelProfile, matchedMd.mdLord);
       const adCache = readAdCache(
@@ -784,6 +883,753 @@ async function startServer() {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Domain Event Ledger generation failed.',
+      });
+    }
+  });
+
+  // Manual Fallback Step 1: Generate a Consolidated Copy-Paste Prompt (MD, AD, or PD)
+  app.post('/api/profiles/:personId/fallback/prompt', async (req, res) => {
+    try {
+      const bundle = loadProfileBundle(req.params.personId);
+      const body = req.body || {};
+      const modelProfile = validateModelProfile(body.modelProfile);
+      const rawLayer = String(body.layer || 'MD').toUpperCase();
+      const layer: 'MD' | 'AD' | 'PD' =
+        rawLayer === 'AD' ? 'AD' : rawLayer === 'PD' ? 'PD' : 'MD';
+
+      const mdLord = String(body.mdLord || 'Venus');
+      const matchedMd = bundle.dashaMasterTree.mahadashas.find(
+        (m) => m.mdLord.toLowerCase() === mdLord.toLowerCase()
+      );
+      if (!matchedMd) {
+        res.status(400).json({ error: `Mahadasha "${mdLord}" not found in Dasha tree.` });
+        return;
+      }
+
+      if (layer === 'MD') {
+        const ageBracket = validateAgeBracket(body.ageFrom ?? 42, body.ageTo ?? 62);
+        const existingMd = readMdCache(bundle.profile.personId, modelProfile, matchedMd.mdLord);
+        const built = buildMdGenerationPrompt({
+          natalCore: bundle.natalCore,
+          houseStrength: bundle.houseStrengthAndStars,
+          balas: bundle.ashtakavargaAndBalas,
+          dashaTree: bundle.dashaMasterTree,
+          vargas: bundle.vargasCatalog,
+          mdLord: matchedMd.mdLord,
+          ageBracket,
+          customPrompt: typeof body.customPrompt === 'string' ? body.customPrompt : undefined,
+        });
+        const consolidatedPrompt = buildConsolidatedPromptText(built);
+
+        res.json({
+          layer: 'MD',
+          targetLabel: `${matchedMd.mdLord} MD (${matchedMd.startDate}..${matchedMd.endDate}) · Age ${ageBracket.from}–${ageBracket.to}`,
+          consolidatedPrompt,
+          charCount: consolidatedPrompt.length,
+          estimatedTokens: Math.ceil(consolidatedPrompt.length / 4),
+          alreadyLocked: Boolean(existingMd),
+          transitInfo: {
+            included: false,
+            moonIncluded: false,
+          },
+        });
+        return;
+      }
+
+      const adLord = String(body.adLord || matchedMd.ads[0]?.adLord || 'Saturn');
+      const matchedAd = matchedMd.ads.find(
+        (a) => a.adLord.toLowerCase() === adLord.toLowerCase()
+      );
+      if (!matchedAd) {
+        res.status(400).json({ error: `Antardasha "${mdLord} > ${adLord}" not found.` });
+        return;
+      }
+
+      const mdCache = readMdCache(bundle.profile.personId, modelProfile, matchedMd.mdLord);
+      if (!mdCache) {
+        res.status(400).json({
+          error: `Create the one-time MD Cache for ${matchedMd.mdLord} first (via Run or Manual Fallback) before generating an ${layer} fallback prompt.`,
+        });
+        return;
+      }
+
+      // Ensure background non-Moon + full-Moon transits automatically
+      const transitBundle = await ensureTransitBundleInBackground({
+        bundle,
+        mdLord: matchedMd.mdLord,
+        adLord: matchedAd.adLord,
+      });
+
+      if (layer === 'AD') {
+        const ageBracket = validateAgeBracket(body.ageFrom ?? 48, body.ageTo ?? 52);
+        const existingAd = readAdCache(
+          bundle.profile.personId,
+          modelProfile,
+          matchedMd.mdLord,
+          matchedAd.adLord
+        );
+
+        const built = buildAdGenerationPrompt({
+          natalCore: bundle.natalCore,
+          houseStrength: bundle.houseStrengthAndStars,
+          balas: bundle.ashtakavargaAndBalas,
+          dashaTree: bundle.dashaMasterTree,
+          vargas: bundle.vargasCatalog,
+          mdLord: matchedMd.mdLord,
+          adLord: matchedAd.adLord,
+          ageBracket,
+          mdCache,
+          noMoonMacroTransit: transitBundle.noMoonMacro,
+          customPrompt: typeof body.customPrompt === 'string' ? body.customPrompt : undefined,
+        });
+        const consolidatedPrompt = buildConsolidatedPromptText(built);
+
+        res.json({
+          layer: 'AD',
+          targetLabel: `${matchedMd.mdLord} > ${matchedAd.adLord} AD (${matchedAd.startDate}..${matchedAd.endDate}) · Age ${ageBracket.from}–${ageBracket.to}`,
+          consolidatedPrompt,
+          charCount: consolidatedPrompt.length,
+          estimatedTokens: Math.ceil(consolidatedPrompt.length / 4),
+          alreadyLocked: Boolean(existingAd),
+          transitInfo: {
+            included: true,
+            moonIncluded: false,
+            monthsCount: transitBundle.metadata.monthsFound.length,
+            noMoonBytes: transitBundle.metadata.noMoonBytes,
+          },
+          difficultyNote:
+            consolidatedPrompt.length > 95000
+              ? 'Note: This AD prompt includes full Moon-stripped transits (~25k+ tokens). Standard Claude/ChatGPT Plus/Gemini context windows accept it directly.'
+              : undefined,
+        });
+        return;
+      }
+
+      // Layer === 'PD'
+      const adCache = readAdCache(
+        bundle.profile.personId,
+        modelProfile,
+        matchedMd.mdLord,
+        matchedAd.adLord
+      );
+      if (!adCache) {
+        res.status(400).json({
+          error: `Create the one-time AD Cache for ${matchedMd.mdLord} > ${matchedAd.adLord} first (via Run or Manual Fallback) before generating a PD fallback prompt.`,
+        });
+        return;
+      }
+
+      const domainId = String(body.domainId || 'career') as DomainId;
+      const domainDef = LIFELINE_DOMAINS.find((d) => d.id === domainId);
+      if (!domainDef) {
+        res.status(400).json({ error: `Unknown domainId "${domainId}".` });
+        return;
+      }
+
+      const pdScope: 'single' | 'all' = body.pdScope === 'all' ? 'all' : 'single';
+      const targetPdIndex = body.pdIndex ? Number(body.pdIndex) : matchedAd.pds[0]?.index || 1;
+      const adMacroNoMoonSummary = transitBundle.noMoonMacro.slice(0, 10000);
+
+      if (pdScope === 'single') {
+        const pdNode =
+          matchedAd.pds.find((p) => p.index === targetPdIndex) || matchedAd.pds[0];
+        if (!pdNode) {
+          res.status(400).json({ error: 'No PD slice found inside selected AD.' });
+          return;
+        }
+        const pdSlice = extractPdTransitSlice(
+          transitBundle.rawMerged,
+          pdNode.startDate,
+          pdNode.endDate,
+          true
+        );
+        const built = buildPdLedgerPrompt({
+          natalCore: bundle.natalCore,
+          houseStrength: bundle.houseStrengthAndStars,
+          balas: bundle.ashtakavargaAndBalas,
+          vargas: bundle.vargasCatalog,
+          mdLord: matchedMd.mdLord,
+          adLord: matchedAd.adLord,
+          pdNode,
+          domain: domainDef,
+          adCache,
+          adMacroNoMoonSummary,
+          pdTransitWithMoon: pdSlice.sliceText,
+        });
+        const consolidatedPrompt = buildConsolidatedPromptText(built);
+
+        res.json({
+          layer: 'PD',
+          targetLabel: `${domainDef.id}.json · PD #${pdNode.index} ${pdNode.pdLord} (${pdNode.startDate}..${pdNode.endDate})`,
+          consolidatedPrompt,
+          charCount: consolidatedPrompt.length,
+          estimatedTokens: Math.ceil(consolidatedPrompt.length / 4),
+          alreadyLocked: false,
+          transitInfo: {
+            included: true,
+            moonIncluded: true,
+            monthsCount: pdSlice.overlappingMonths.length,
+          },
+          pdInfo: {
+            domainId: domainDef.id,
+            pdScope: 'single',
+            pdCount: 1,
+            pdLabels: [`PD #${pdNode.index} ${pdNode.pdLord}`],
+          },
+        });
+        return;
+      }
+
+      // pdScope === 'all': Consolidated single-domain across overlapping PDs
+      let pdsToInclude = matchedAd.pds.filter((p) => {
+        const slice = extractPdTransitSlice(
+          transitBundle.rawMerged,
+          p.startDate,
+          p.endDate,
+          true
+        );
+        return slice.overlappingMonths.length > 0;
+      });
+      if (pdsToInclude.length === 0) {
+        pdsToInclude = matchedAd.pds;
+      }
+
+      const pdsWithSlices = pdsToInclude.map((pdNode) => ({
+        pdNode,
+        pdTransitWithMoon: extractPdTransitSlice(
+          transitBundle.rawMerged,
+          pdNode.startDate,
+          pdNode.endDate,
+          true
+        ).sliceText,
+      }));
+
+      const built = buildConsolidatedPdDomainFallbackPrompt({
+        natalCore: bundle.natalCore,
+        houseStrength: bundle.houseStrengthAndStars,
+        balas: bundle.ashtakavargaAndBalas,
+        vargas: bundle.vargasCatalog,
+        mdLord: matchedMd.mdLord,
+        adLord: matchedAd.adLord,
+        pdsWithSlices,
+        domain: domainDef,
+        adCache,
+        adMacroNoMoonSummary,
+      });
+      const consolidatedPrompt = buildConsolidatedPromptText(built);
+
+      res.json({
+        layer: 'PD',
+        targetLabel: `${domainDef.id}.json · All ${pdsToInclude.length} Overlapping PDs in ${matchedMd.mdLord} > ${matchedAd.adLord}`,
+        consolidatedPrompt,
+        charCount: consolidatedPrompt.length,
+        estimatedTokens: Math.ceil(consolidatedPrompt.length / 4),
+        alreadyLocked: false,
+        transitInfo: {
+          included: true,
+          moonIncluded: true,
+          monthsCount: transitBundle.metadata.monthsFound.length,
+        },
+        pdInfo: {
+          domainId: domainDef.id,
+          pdScope: 'all',
+          pdCount: pdsToInclude.length,
+          pdLabels: pdsToInclude.map((p) => `PD #${p.index} ${p.pdLord}`),
+        },
+        difficultyNote:
+          'Multi-PD consolidated output requests 8–15 triggers per PD in one JSON response. If ChatGPT or Claude cuts off mid-JSON, switch Scope to "Single PD Slice" above and import one PD at a time—each slice merges cleanly into the same domain file.',
+      });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error ? err.message : 'Failed to build consolidated fallback prompt.',
+      });
+    }
+  });
+
+  // Manual Fallback Step 2: Parse pasted LLM JSON response, verify & create cache/ledger on disk
+  app.post('/api/profiles/:personId/fallback/import', (req, res) => {
+    try {
+      const bundle = loadProfileBundle(req.params.personId);
+      const body = req.body || {};
+      const modelProfile = validateModelProfile(body.modelProfile);
+      const rawLayer = String(body.layer || 'MD').toUpperCase();
+      const layer: 'MD' | 'AD' | 'PD' =
+        rawLayer === 'AD' ? 'AD' : rawLayer === 'PD' ? 'PD' : 'MD';
+
+      const rawOutput = String(body.rawOutput || '').trim();
+      if (!rawOutput) {
+        res.status(400).json({ error: 'Paste the JSON output from your external LLM first.' });
+        return;
+      }
+
+      const rawSourceLabel = String(body.externalSourceLabel || 'manual-fallback')
+        .trim()
+        .replace(/[^A-Za-z0-9._:/ -]/g, '')
+        .slice(0, 48);
+      const modelUsed = rawSourceLabel
+        ? rawSourceLabel.toLowerCase().startsWith('fallback')
+          ? rawSourceLabel
+          : `fallback:${rawSourceLabel}`
+        : 'fallback:external-llm';
+
+      let parsedRaw: Record<string, unknown>;
+      try {
+        parsedRaw = extractJsonObject<Record<string, unknown>>(rawOutput);
+      } catch (parseErr) {
+        res.status(422).json({
+          error: `${
+            parseErr instanceof Error ? parseErr.message : 'Invalid JSON output.'
+          } Check that you copied the complete JSON from the opening "{" to the final "}" without truncation.`,
+        });
+        return;
+      }
+
+      const mdLord = String(body.mdLord || 'Venus');
+      const matchedMd = bundle.dashaMasterTree.mahadashas.find(
+        (m) => m.mdLord.toLowerCase() === mdLord.toLowerCase()
+      );
+      if (!matchedMd) {
+        res.status(400).json({ error: `Mahadasha "${mdLord}" not found in Dasha tree.` });
+        return;
+      }
+
+      if (layer === 'MD') {
+        const ageBracket = validateAgeBracket(body.ageFrom ?? 42, body.ageTo ?? 62);
+        const existingMd = readMdCache(bundle.profile.personId, modelProfile, matchedMd.mdLord);
+        if (existingMd) {
+          res.status(409).json({
+            error: `MD Cache for ${matchedMd.mdLord} has already been created on the ${
+              modelProfile === 'anthropic' ? 'Anthropic Claude' : 'Gemini'
+            } profile and cannot be recreated.`,
+          });
+          return;
+        }
+
+        const rawDomains = Array.isArray(parsedRaw.domains) ? parsedRaw.domains : [];
+        if (rawDomains.length === 0) {
+          res.status(422).json({
+            error:
+              'Pasted JSON is missing a non-empty "domains" array required for Layer-2 MD Cache.',
+          });
+          return;
+        }
+
+        const normalizedDomains: MdCacheArtifact['domains'] = rawDomains.map((d, dIdx) => {
+          const domObj = (d || {}) as Record<string, unknown>;
+          const domainIdRaw = String(domObj.domainId || LIFELINE_DOMAINS[dIdx]?.id || 'career') as DomainId;
+          const domDef = LIFELINE_DOMAINS.find((ld) => ld.id === domainIdRaw);
+          const scenariosRaw = Array.isArray(domObj.scenarios) ? domObj.scenarios : [];
+
+          return {
+            domainId: domDef?.id || domainIdRaw,
+            domainName: String(domObj.domainName || domDef?.name || domainIdRaw),
+            baselinePromiseScore: Number.isFinite(Number(domObj.baselinePromiseScore))
+              ? Number(domObj.baselinePromiseScore)
+              : 50,
+            scenarios: scenariosRaw.map((s, sIdx) => {
+              const sc = (s || {}) as Record<string, unknown>;
+              return {
+                scenarioId: String(sc.scenarioId || domDef?.scenarios[sIdx]?.id || `S${dIdx + 1}.${sIdx + 1}`),
+                scenarioLabel: String(
+                  sc.scenarioLabel || domDef?.scenarios[sIdx]?.label || 'Scenario'
+                ),
+                corridorId: String(
+                  sc.corridorId ||
+                    `${matchedMd.mdLord.slice(0, 3).toUpperCase()}-${String(domainIdRaw).slice(0, 3).toUpperCase()}-${String(sc.scenarioId || sIdx + 1)}-C1`
+                ),
+                polarity: String(sc.polarity || 'Mixed'),
+                ageRelevance: String(sc.ageRelevance || 'Primary'),
+                activatedHouses: Array.isArray(sc.activatedHouses)
+                  ? sc.activatedHouses.map(String)
+                  : [],
+                vargaConfirmations: Array.isArray(sc.vargaConfirmations)
+                  ? sc.vargaConfirmations.map(String)
+                  : [],
+                macroPromise: String(sc.macroPromise || ''),
+              };
+            }),
+          };
+        });
+
+        const totalScenarios = normalizedDomains.reduce((sum, d) => sum + d.scenarios.length, 0);
+        if (totalScenarios === 0) {
+          res.status(422).json({
+            error: 'Parsed domains contain 0 scenarios. Ensure the LLM populated scenarios.',
+          });
+          return;
+        }
+
+        const rawProfile = (parsedRaw.mdLordProfile || {}) as Record<string, unknown>;
+        const artifact: MdCacheArtifact = {
+          layer: 'LAYER_2_MD_CACHE',
+          modelProfile,
+          modelUsed,
+          profileCode: bundle.profile.personId,
+          mdLord: matchedMd.mdLord,
+          mdSpan: `${matchedMd.startDate}..${matchedMd.endDate}`,
+          ageBracket,
+          generatedAt: new Date().toISOString(),
+          transitIncluded: false,
+          mdLordProfile: {
+            d1Placement: String(rawProfile.d1Placement || `${matchedMd.mdLord} Natal Placement`),
+            ownsHouses: Array.isArray(rawProfile.ownsHouses)
+              ? rawProfile.ownsHouses.map(String)
+              : [],
+            nakshatraDispositorChain: String(rawProfile.nakshatraDispositorChain || '-'),
+            shadbalaAndVimsopaka: String(rawProfile.shadbalaAndVimsopaka || '-'),
+            macroTheme: String(rawProfile.macroTheme || 'Imported via manual fallback.'),
+          },
+          domains: normalizedDomains,
+        };
+
+        saveMdCache(bundle.profile.personId, artifact);
+        const fileKey = validateSafeKey(matchedMd.mdLord.toLowerCase(), 'mdLord');
+        const filePath = `data/profiles/${bundle.profile.personId}/caches/${modelProfile}/md_${fileKey}.json`;
+        const warnings: string[] = [];
+        if (normalizedDomains.length < 7) {
+          warnings.push(`Expected 7 domains; imported ${normalizedDomains.length}.`);
+        }
+        if (totalScenarios < 27) {
+          warnings.push(`Expected 27 scenarios; imported ${totalScenarios}.`);
+        }
+
+        res.json({
+          artifact,
+          verification: {
+            ok: true,
+            layer: 'MD',
+            filePath,
+            summaryText: `MD Cache created & locked for ${matchedMd.mdLord} (${normalizedDomains.length} domains, ${totalScenarios} scenarios, Moon excluded).`,
+            warnings,
+            bytes: Buffer.byteLength(JSON.stringify(artifact, null, 2), 'utf8'),
+          },
+        });
+        return;
+      }
+
+      const adLord = String(body.adLord || matchedMd.ads[0]?.adLord || 'Saturn');
+      const matchedAd = matchedMd.ads.find(
+        (a) => a.adLord.toLowerCase() === adLord.toLowerCase()
+      );
+      if (!matchedAd) {
+        res.status(400).json({ error: `Antardasha "${mdLord} > ${adLord}" not found.` });
+        return;
+      }
+
+      if (layer === 'AD') {
+        const ageBracket = validateAgeBracket(body.ageFrom ?? 48, body.ageTo ?? 52);
+        const mdCache = readMdCache(bundle.profile.personId, modelProfile, matchedMd.mdLord);
+        if (!mdCache) {
+          res.status(400).json({
+            error: `Create the one-time MD Cache for ${matchedMd.mdLord} first before importing AD Cache.`,
+          });
+          return;
+        }
+        const existingAd = readAdCache(
+          bundle.profile.personId,
+          modelProfile,
+          matchedMd.mdLord,
+          matchedAd.adLord
+        );
+        if (existingAd) {
+          res.status(409).json({
+            error: `AD Cache for ${matchedMd.mdLord} > ${matchedAd.adLord} has already been created on the ${
+              modelProfile === 'anthropic' ? 'Anthropic Claude' : 'Gemini'
+            } profile and cannot be recreated.`,
+          });
+          return;
+        }
+
+        const rawDomains = Array.isArray(parsedRaw.domains) ? parsedRaw.domains : [];
+        if (rawDomains.length === 0) {
+          res.status(422).json({
+            error:
+              'Pasted JSON is missing a non-empty "domains" array required for Layer-3 AD Cache.',
+          });
+          return;
+        }
+
+        const normalizedDomains: AdCacheArtifact['domains'] = rawDomains.map((d, dIdx) => {
+          const domObj = (d || {}) as Record<string, unknown>;
+          const domainIdRaw = String(domObj.domainId || LIFELINE_DOMAINS[dIdx]?.id || 'career') as DomainId;
+          const domDef = LIFELINE_DOMAINS.find((ld) => ld.id === domainIdRaw);
+          const scenariosRaw = Array.isArray(domObj.scenarios) ? domObj.scenarios : [];
+
+          return {
+            domainId: domDef?.id || domainIdRaw,
+            scenarios: scenariosRaw.map((s, sIdx) => {
+              const sc = (s || {}) as Record<string, unknown>;
+              const scenarioId = String(
+                sc.scenarioId || domDef?.scenarios[sIdx]?.id || `S${dIdx + 1}.${sIdx + 1}`
+              );
+              return {
+                scenarioId,
+                parentCorridorId: String(
+                  sc.parentCorridorId ||
+                    `${matchedMd.mdLord.slice(0, 3).toUpperCase()}-${String(domainIdRaw).slice(0, 3).toUpperCase()}-${scenarioId}-C1`
+                ),
+                adCorridorId: String(
+                  sc.adCorridorId ||
+                    `${matchedMd.mdLord.slice(0, 3).toUpperCase()}-${matchedAd.adLord.slice(0, 3).toUpperCase()}-${String(domainIdRaw).slice(0, 3).toUpperCase()}-${scenarioId}`
+                ),
+                activationState: String(sc.activationState || 'Mixed_Tension'),
+                adUnfoldingNarrative: String(sc.adUnfoldingNarrative || ''),
+              };
+            }),
+          };
+        });
+
+        const totalScenarios = normalizedDomains.reduce((sum, d) => sum + d.scenarios.length, 0);
+        if (totalScenarios === 0) {
+          res.status(422).json({
+            error: 'Parsed AD domains contain 0 scenarios. Ensure the LLM populated scenarios.',
+          });
+          return;
+        }
+
+        const adKey = makeAdKey(matchedMd.mdLord, matchedAd.adLord);
+        const transitBundle = readTransitBundle(bundle.profile.personId, adKey);
+        const rawChamber = (parsedRaw.adChamber || {}) as Record<string, unknown>;
+
+        const artifact: AdCacheArtifact = {
+          layer: 'LAYER_3_AD_CACHE',
+          modelProfile,
+          modelUsed,
+          profileCode: bundle.profile.personId,
+          mdLord: matchedMd.mdLord,
+          adLord: matchedAd.adLord,
+          adSpan: `${matchedAd.startDate}..${matchedAd.endDate}`,
+          ageBracket,
+          generatedAt: new Date().toISOString(),
+          transitIncluded: Boolean(transitBundle),
+          adChamber: {
+            adLordPlacement: String(
+              rawChamber.adLordPlacement || `${matchedAd.adLord} AD Chamber`
+            ),
+            ruledHouses: Array.isArray(rawChamber.ruledHouses)
+              ? rawChamber.ruledHouses.map(String)
+              : [],
+            mdAdAxis: String(rawChamber.mdAdAxis || '-'),
+            netChamberTone: String(
+              rawChamber.netChamberTone || 'Imported via manual fallback.'
+            ),
+          },
+          macroTransitHighlights: Array.isArray(parsedRaw.macroTransitHighlights)
+            ? parsedRaw.macroTransitHighlights.map(String)
+            : [],
+          domains: normalizedDomains,
+        };
+
+        saveAdCache(bundle.profile.personId, artifact);
+        const filePath = `data/profiles/${bundle.profile.personId}/caches/${modelProfile}/ad_${adKey}.json`;
+        const warnings: string[] = [];
+        if (normalizedDomains.length < 7) {
+          warnings.push(`Expected 7 domains; imported ${normalizedDomains.length}.`);
+        }
+        if (totalScenarios < 27) {
+          warnings.push(`Expected 27 scenarios; imported ${totalScenarios}.`);
+        }
+
+        res.json({
+          artifact,
+          verification: {
+            ok: true,
+            layer: 'AD',
+            filePath,
+            summaryText: `AD Cache created & locked for ${matchedMd.mdLord} > ${matchedAd.adLord} (${normalizedDomains.length} domains, ${totalScenarios} scenarios, Moon excluded).`,
+            warnings,
+            bytes: Buffer.byteLength(JSON.stringify(artifact, null, 2), 'utf8'),
+          },
+        });
+        return;
+      }
+
+      // Layer === 'PD'
+      const mdCache = readMdCache(bundle.profile.personId, modelProfile, matchedMd.mdLord);
+      const adCache = readAdCache(
+        bundle.profile.personId,
+        modelProfile,
+        matchedMd.mdLord,
+        matchedAd.adLord
+      );
+      if (!mdCache || !adCache) {
+        res.status(400).json({
+          error: `Create both MD Cache (${matchedMd.mdLord}) and AD Cache (${matchedMd.mdLord} > ${matchedAd.adLord}) first before importing PD Event Ledgers.`,
+        });
+        return;
+      }
+
+      const domainId = String(body.domainId || parsedRaw.domainId || 'career') as DomainId;
+      const domainDef = LIFELINE_DOMAINS.find((d) => d.id === domainId);
+      if (!domainDef) {
+        res.status(400).json({ error: `Unknown domainId "${domainId}".` });
+        return;
+      }
+
+      const rawTriggers = Array.isArray(parsedRaw.triggers) ? parsedRaw.triggers : [];
+      if (rawTriggers.length === 0) {
+        res.status(422).json({
+          error:
+            'Pasted PD JSON is missing a non-empty "triggers" array. Ensure the LLM emitted event triggers.',
+        });
+        return;
+      }
+
+      const pdScope: 'single' | 'all' = body.pdScope === 'all' ? 'all' : 'single';
+      const fallbackPdNode =
+        matchedAd.pds.find(
+          (p) => p.index === Number(body.pdIndex || parsedRaw.pdIndex || 0)
+        ) || matchedAd.pds[0];
+
+      const existingLedger = readPdDomainLedger(
+        bundle.profile.personId,
+        modelProfile,
+        matchedMd.mdLord,
+        matchedAd.adLord,
+        domainDef.id
+      );
+
+      const processedMap = new Map<
+        number,
+        {
+          pdIndex: number;
+          pdLord: string;
+          pdSpan: string;
+          triggerCount: number;
+          pdCapabilitySummary: string;
+        }
+      >();
+      if (existingLedger && pdScope === 'single') {
+        for (const p of existingLedger.pdsProcessed) {
+          processedMap.set(p.pdIndex, p);
+        }
+      }
+
+      const capSummaryMap = new Map<number, string>();
+      if (Array.isArray(parsedRaw.pdsProcessed)) {
+        for (const pItem of parsedRaw.pdsProcessed) {
+          const obj = (pItem || {}) as Record<string, unknown>;
+          const idx = Number(obj.pdIndex);
+          if (Number.isFinite(idx) && typeof obj.pdCapabilitySummary === 'string') {
+            capSummaryMap.set(idx, obj.pdCapabilitySummary);
+          }
+        }
+      }
+      if (typeof parsedRaw.pdCapabilitySummary === 'string' && fallbackPdNode) {
+        capSummaryMap.set(fallbackPdNode.index, parsedRaw.pdCapabilitySummary);
+      }
+
+      const importedTriggers: EventTriggerEntry[] = [];
+      const touchedPdIndices = new Set<number>();
+
+      rawTriggers.forEach((rawT, idx) => {
+        const t = (rawT || {}) as Record<string, unknown>;
+        const matchedNode =
+          (pdScope === 'single'
+            ? fallbackPdNode
+            : matchedAd.pds.find((p) => p.index === Number(t.pdIndex)) ||
+              matchedAd.pds.find(
+                (p) => p.pdLord.toLowerCase() === String(t.pdLord || '').toLowerCase()
+              ) ||
+              fallbackPdNode) || matchedAd.pds[0];
+
+        const pdIdx = matchedNode?.index || Number(t.pdIndex) || 1;
+        const pdLordName = matchedNode?.pdLord || String(t.pdLord || 'Mercury');
+        const pdSpan = matchedNode
+          ? `${matchedNode.startDate}..${matchedNode.endDate}`
+          : String(t.dateWindow || '');
+        touchedPdIndices.add(pdIdx);
+
+        const rawPol = String(t.polarity || 'Mixed');
+        const polarity: EventTriggerEntry['polarity'] =
+          rawPol === 'Breakthrough' ||
+          rawPol === 'Supportive' ||
+          rawPol === 'Caution' ||
+          rawPol === 'Friction'
+            ? rawPol
+            : 'Mixed';
+
+        importedTriggers.push({
+          triggerId:
+            typeof t.triggerId === 'string' && t.triggerId.trim()
+              ? t.triggerId.trim()
+              : `PD${pdIdx}-${domainDef.id.slice(0, 3).toUpperCase()}-${String(idx + 1).padStart(3, '0')}`,
+          pdIndex: pdIdx,
+          pdLord: pdLordName,
+          domainId: domainDef.id,
+          scenarioId: String(t.scenarioId || domainDef.scenarios[0]?.id || 'S1.1'),
+          corridorId: String(
+            t.corridorId ||
+              `${matchedMd.mdLord.slice(0, 3).toUpperCase()}-${matchedAd.adLord.slice(0, 3).toUpperCase()}-${domainDef.id.slice(0, 3).toUpperCase()}`
+          ),
+          dateWindow: String(t.dateWindow || pdSpan),
+          primaryTrigger: String(t.primaryTrigger || 'PAR / Gate Hit'),
+          lunarContext: String(t.lunarContext || 'Moon Included (Tara / Chandra Bala)'),
+          polarity,
+          eventDescription: String(t.eventDescription || ''),
+        });
+      });
+
+      const retainedTriggers =
+        existingLedger && pdScope === 'single'
+          ? existingLedger.triggers.filter((t) => !touchedPdIndices.has(t.pdIndex))
+          : [];
+      const mergedTriggers = [...retainedTriggers, ...importedTriggers];
+
+      for (const pdIdx of touchedPdIndices) {
+        const pdNode = matchedAd.pds.find((p) => p.index === pdIdx);
+        const countForPd = importedTriggers.filter((t) => t.pdIndex === pdIdx).length;
+        processedMap.set(pdIdx, {
+          pdIndex: pdIdx,
+          pdLord: pdNode?.pdLord || `PD #${pdIdx}`,
+          pdSpan: pdNode ? `${pdNode.startDate}..${pdNode.endDate}` : '',
+          triggerCount: countForPd,
+          pdCapabilitySummary:
+            capSummaryMap.get(pdIdx) ||
+            `Imported via manual fallback for ${pdNode?.pdLord || `PD #${pdIdx}`} in ${domainDef.name}.`,
+        });
+      }
+
+      const pdsProcessed = Array.from(processedMap.values()).sort(
+        (a, b) => a.pdIndex - b.pdIndex
+      );
+
+      const savedLedger = savePdDomainLedger(bundle.profile.personId, {
+        layer: 'LAYER_4_5_DOMAIN_LEDGER',
+        modelProfile,
+        modelUsed,
+        profileCode: bundle.profile.personId,
+        mdLord: matchedMd.mdLord,
+        adLord: matchedAd.adLord,
+        adSpan: `${matchedAd.startDate}..${matchedAd.endDate}`,
+        domainId: domainDef.id,
+        domainName: domainDef.name,
+        fileName: `${domainDef.id}.json`,
+        bytes: 0,
+        generatedAt: new Date().toISOString(),
+        pdsProcessed,
+        totalTriggers: mergedTriggers.length,
+        triggers: mergedTriggers,
+      });
+
+      const adKey = makeAdKey(matchedMd.mdLord, matchedAd.adLord);
+      const filePath = `data/profiles/${bundle.profile.personId}/caches/${modelProfile}/ledgers/${adKey}/${savedLedger.fileName}`;
+
+      res.json({
+        ledger: savedLedger,
+        verification: {
+          ok: true,
+          layer: 'PD',
+          filePath,
+          summaryText: `PD Event Ledger "${savedLedger.fileName}" updated with ${importedTriggers.length} imported trigger(s) across ${touchedPdIndices.size} PD(s). Total in file: ${savedLedger.totalTriggers} triggers (${(savedLedger.bytes / 1024).toFixed(1)} KB).`,
+          warnings: [],
+          bytes: savedLedger.bytes,
+        },
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Manual fallback cache import failed.',
       });
     }
   });

@@ -1,15 +1,18 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Check,
   Columns2,
-  Database,
+  Copy,
   Eye,
-  FileText,
-  Globe,
+  FileJson,
+  FileUp,
+  FolderOpen,
   Lock,
   Play,
   Sparkles,
+  Terminal,
+  X,
 } from 'lucide-react';
 import {
   getModelProfileLabel,
@@ -71,10 +74,10 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
   const [adPromptPreview, setAdPromptPreview] = useState<PromptBlueprintPreview | null>(null);
   const [loadingAdPromptPreview, setLoadingAdPromptPreview] = useState(false);
 
-  // Transit ingestion state (Moon is ALWAYS excluded)
-  const [transitMode, setTransitMode] = useState<'sample' | 'rest' | 'raw'>('sample');
-  const [transitFromDate, setTransitFromDate] = useState(defaultAd?.startDate || '2026-06-01');
-  const [transitToDate, setTransitToDate] = useState(defaultAd?.endDate || '2027-08-31');
+  // Background transit status (auto-triggered for AD/PD without any Step 2 button)
+  const [transitStatus, setTransitStatus] = useState<'idle' | 'fetching' | 'ready' | 'error'>('idle');
+  const [transitErrorMsg, setTransitErrorMsg] = useState<string | null>(null);
+  const [showEmergencyRawTransit, setShowEmergencyRawTransit] = useState(false);
   const [rawTransitText, setRawTransitText] = useState('');
 
   // PD Cache -> 7 Event Ledgers execution scope
@@ -90,11 +93,50 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Separate Ledgers Explorer: MD Cache Ledger | AD Cache Ledger | PD Event Ledgers
-  const [ledgerViewTab, setLedgerViewTab] = useState<'md' | 'ad' | 'pd'>('md');
+  // Separate Ledgers Explorer: Created Caches Directory | MD Cache Ledger | AD Cache Ledger | PD Event Ledgers
+  const [ledgerViewTab, setLedgerViewTab] = useState<'created' | 'md' | 'ad' | 'pd'>('md');
+  const [rawJsonMode, setRawJsonMode] = useState(false);
+  const [expandedCreatedJsonKey, setExpandedCreatedJsonKey] = useState<string | null>(null);
+  const [copiedCacheKey, setCopiedCacheKey] = useState<string | null>(null);
   const [filterPd, setFilterPd] = useState<string>('all');
   const [filterPolarity, setFilterPolarity] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Consolidated Prompt & Manual Fallback state (MD, AD, PD)
+  const [fallbackModalOpen, setFallbackModalOpen] = useState(false);
+  const [fallbackLayer, setFallbackLayer] = useState<'MD' | 'AD' | 'PD'>('MD');
+  const [fallbackDomainId, setFallbackDomainId] = useState<DomainId>('career');
+  const [fallbackPdScope, setFallbackPdScope] = useState<'single' | 'all'>('single');
+  const [fallbackPdIndex, setFallbackPdIndex] = useState<number>(defaultAd?.pds[0]?.index || 1);
+  const [fallbackLoadingPrompt, setFallbackLoadingPrompt] = useState(false);
+  const [fallbackPromptText, setFallbackPromptText] = useState('');
+  const [fallbackPromptMeta, setFallbackPromptMeta] = useState<{
+    targetLabel: string;
+    charCount: number;
+    estimatedTokens: number;
+    alreadyLocked: boolean;
+    difficultyNote?: string;
+    transitInfo?: {
+      included: boolean;
+      moonIncluded: boolean;
+      monthsCount?: number;
+      noMoonBytes?: number;
+    };
+  } | null>(null);
+  const [fallbackCopiedPrompt, setFallbackCopiedPrompt] = useState(false);
+  const [fallbackSourceLabel, setFallbackSourceLabel] = useState('ChatGPT');
+  const [fallbackPastedOutput, setFallbackPastedOutput] = useState('');
+  const [fallbackImporting, setFallbackImporting] = useState(false);
+  const [fallbackError, setFallbackError] = useState<string | null>(null);
+  const [fallbackVerification, setFallbackVerification] = useState<{
+    ok: boolean;
+    layer: 'MD' | 'AD' | 'PD';
+    filePath: string;
+    summaryText: string;
+    warnings: string[];
+    bytes: number;
+  } | null>(null);
+  const fallbackFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const selectedMdObj = useMemo(
     () =>
@@ -164,31 +206,93 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
     return LIFELINE_DOMAINS.filter((d) => Boolean(findDomainLedger(activeBucket, d.id))).length;
   }, [activeBucket, findDomainLedger]);
 
+  const totalCreatedMdAdCount = useMemo(() => {
+    if (!caches) return 0;
+    return (
+      caches.gemini.mdCaches.length +
+      caches.gemini.adCaches.length +
+      caches.anthropic.mdCaches.length +
+      caches.anthropic.adCaches.length
+    );
+  }, [caches]);
+
+  function handleCopyCacheJson(key: string, payload: unknown) {
+    navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+    setCopiedCacheKey(key);
+    setTimeout(() => setCopiedCacheKey((prev) => (prev === key ? null : prev)), 1800);
+  }
+
   const adKey = `${mdLord.toLowerCase().replace(/[^a-z0-9]/g, '')}_${adLord
     .toLowerCase()
     .replace(/[^a-z0-9]/g, '')}`;
   const currentTransit = caches?.transits.find((t) => t.adKey === adKey) || null;
   const profileLabel = getModelProfileLabel(activeProfile);
-  const canGeneratePdLedgers = Boolean(currentMdCache && currentAdCache && currentTransit);
+  const canGeneratePdLedgers = Boolean(currentMdCache && currentAdCache);
+
+  // Silent background non-moon + full-moon transit ensure whenever AD selection changes
+  useEffect(() => {
+    if (!caches) return;
+    if (currentTransit) {
+      setTransitStatus('ready');
+      setTransitErrorMsg(null);
+      return;
+    }
+
+    let cancelled = false;
+    async function ensureBackground() {
+      setTransitStatus('fetching');
+      setTransitErrorMsg(null);
+      try {
+        const res = await fetch(
+          `/api/profiles/${encodeURIComponent(bundle.profile.personId)}/transits/ensure`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mdLord, adLord }),
+          }
+        );
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Background transit fetch failed.');
+        }
+        if (!cancelled) {
+          setTransitStatus('ready');
+          await loadCaches();
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setTransitStatus('error');
+          setTransitErrorMsg(
+            err instanceof Error ? err.message : 'Background transit fetch unavailable.'
+          );
+        }
+      }
+    }
+
+    ensureBackground();
+    return () => {
+      cancelled = true;
+    };
+  }, [bundle.profile.personId, caches, currentTransit, mdLord, adLord, loadCaches]);
 
   function handleSelectMd(nextMdLord: string) {
     const nextMd = bundle.dashaMasterTree.mahadashas.find((m) => m.mdLord === nextMdLord);
     setMdLord(nextMdLord);
     if (nextMd?.ads[0]) {
       setAdLord(nextMd.ads[0].adLord);
-      setTransitFromDate(nextMd.ads[0].startDate);
-      setTransitToDate(nextMd.ads[0].endDate);
-      if (nextMd.ads[0].pds[0]) setSelectedPdIndex(nextMd.ads[0].pds[0].index);
+      if (nextMd.ads[0].pds[0]) {
+        setSelectedPdIndex(nextMd.ads[0].pds[0].index);
+        setFallbackPdIndex(nextMd.ads[0].pds[0].index);
+      }
     }
   }
 
   function handleSelectAd(nextAdLord: string) {
     const nextAd = selectedMdObj?.ads.find((a) => a.adLord === nextAdLord);
     setAdLord(nextAdLord);
-    if (nextAd) {
-      setTransitFromDate(nextAd.startDate);
-      setTransitToDate(nextAd.endDate);
-      if (nextAd.pds[0]) setSelectedPdIndex(nextAd.pds[0].index);
+    if (nextAd?.pds[0]) {
+      setSelectedPdIndex(nextAd.pds[0].index);
+      setFallbackPdIndex(nextAd.pds[0].index);
     }
   }
 
@@ -227,37 +331,189 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
     }
   }
 
-  async function handleIngestTransit() {
+  async function handleSaveEmergencyRawTransit() {
     setBusyStep('transit');
     setError(null);
-    setStatusMessage(null);
     try {
       const res = await fetch(
-        `/api/profiles/${encodeURIComponent(bundle.profile.personId)}/transits/ingest`,
+        `/api/profiles/${encodeURIComponent(bundle.profile.personId)}/transits/ensure`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             mdLord,
             adLord,
-            sourceMode: transitMode,
-            fromDate: transitFromDate,
-            toDate: transitToDate,
-            rawTransitText: transitMode === 'raw' ? rawTransitText : undefined,
+            rawTransitText,
+            forceRefresh: true,
           }),
         }
       );
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Transit ingestion failed.');
+      if (!res.ok) throw new Error(data.error || 'Failed to save pasted transit dump.');
       await loadCaches();
+      setTransitStatus('ready');
+      setTransitErrorMsg(null);
+      setShowEmergencyRawTransit(false);
+      setRawTransitText('');
       setStatusMessage(
-        `Non-Moon transit bundle saved for ${mdLord} > ${adLord} (${data.metadata.monthsFound.length} months, Moon stripped by ${data.metadata.compressionRatioPercent}%).`
+        `Non-Moon transit bundle saved for ${mdLord} > ${adLord} (${data.metadata.monthsFound.length} months).`
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Transit ingestion failed.');
+      setError(err instanceof Error ? err.message : 'Failed to save transit dump.');
     } finally {
       setBusyStep(null);
     }
+  }
+
+  const fetchFallbackPrompt = useCallback(
+    async (opts: {
+      layer: 'MD' | 'AD' | 'PD';
+      domainId: DomainId;
+      pdScope: 'single' | 'all';
+      pdIndex: number;
+    }) => {
+      setFallbackLoadingPrompt(true);
+      setFallbackError(null);
+      setFallbackPromptText('');
+      setFallbackPromptMeta(null);
+      try {
+        const res = await fetch(
+          `/api/profiles/${encodeURIComponent(bundle.profile.personId)}/fallback/prompt`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              layer: opts.layer,
+              modelProfile: activeProfile,
+              mdLord,
+              adLord,
+              ageFrom: opts.layer === 'MD' ? Number(mdAgeFrom) : Number(adAgeFrom),
+              ageTo: opts.layer === 'MD' ? Number(mdAgeTo) : Number(adAgeTo),
+              customPrompt:
+                opts.layer === 'MD'
+                  ? mdCustomPrompt.trim() || undefined
+                  : opts.layer === 'AD'
+                    ? adCustomPrompt.trim() || undefined
+                    : undefined,
+              domainId: opts.domainId,
+              pdScope: opts.pdScope,
+              pdIndex: opts.pdIndex,
+            }),
+          }
+        );
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to build consolidated prompt.');
+        setFallbackPromptText(data.consolidatedPrompt || '');
+        setFallbackPromptMeta({
+          targetLabel: data.targetLabel,
+          charCount: data.charCount,
+          estimatedTokens: data.estimatedTokens,
+          alreadyLocked: Boolean(data.alreadyLocked),
+          difficultyNote: data.difficultyNote,
+          transitInfo: data.transitInfo,
+        });
+        await loadCaches();
+      } catch (err) {
+        setFallbackError(
+          err instanceof Error ? err.message : 'Failed to build consolidated prompt.'
+        );
+      } finally {
+        setFallbackLoadingPrompt(false);
+      }
+    },
+    [
+      bundle.profile.personId,
+      activeProfile,
+      mdLord,
+      adLord,
+      mdAgeFrom,
+      mdAgeTo,
+      adAgeFrom,
+      adAgeTo,
+      mdCustomPrompt,
+      adCustomPrompt,
+      loadCaches,
+    ]
+  );
+
+  function openFallbackModal(
+    layer: 'MD' | 'AD' | 'PD',
+    domainOverride?: DomainId
+  ) {
+    const dom = domainOverride || activeDomainId;
+    const initPdIdx = selectedAdObj?.pds[0]?.index || selectedPdIndex || 1;
+    const initScope: 'single' | 'all' = pdScope === 'single' ? 'single' : 'single';
+    setFallbackLayer(layer);
+    setFallbackDomainId(dom);
+    setFallbackPdScope(initScope);
+    setFallbackPdIndex(initPdIdx);
+    setFallbackPastedOutput('');
+    setFallbackError(null);
+    setFallbackVerification(null);
+    setFallbackCopiedPrompt(false);
+    setFallbackModalOpen(true);
+    fetchFallbackPrompt({
+      layer,
+      domainId: dom,
+      pdScope: initScope,
+      pdIndex: initPdIdx,
+    });
+  }
+
+  async function handleImportFallbackOutput() {
+    setFallbackImporting(true);
+    setFallbackError(null);
+    setFallbackVerification(null);
+    try {
+      const res = await fetch(
+        `/api/profiles/${encodeURIComponent(bundle.profile.personId)}/fallback/import`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            layer: fallbackLayer,
+            modelProfile: activeProfile,
+            mdLord,
+            adLord,
+            ageFrom: fallbackLayer === 'MD' ? Number(mdAgeFrom) : Number(adAgeFrom),
+            ageTo: fallbackLayer === 'MD' ? Number(mdAgeTo) : Number(adAgeTo),
+            domainId: fallbackDomainId,
+            pdScope: fallbackPdScope,
+            pdIndex: fallbackPdIndex,
+            rawOutput: fallbackPastedOutput,
+            externalSourceLabel: fallbackSourceLabel,
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Fallback cache creation failed.');
+      setFallbackVerification(data.verification);
+      if (fallbackLayer === 'PD') {
+        setActiveDomainId(fallbackDomainId);
+      }
+      await loadCaches();
+      onRefreshProfiles();
+      setStatusMessage(data.verification.summaryText);
+    } catch (err) {
+      setFallbackError(
+        err instanceof Error ? err.message : 'Manual fallback import failed.'
+      );
+    } finally {
+      setFallbackImporting(false);
+    }
+  }
+
+  function handleFallbackFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setFallbackPastedOutput(reader.result);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
   }
 
   async function handleRunMd() {
@@ -484,6 +740,22 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
         <div className="flex flex-wrap items-center gap-3 shrink-0">
           <button
             type="button"
+            onClick={() => {
+              setCompareMode(false);
+              setLedgerViewTab('created');
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+              !compareMode && ledgerViewTab === 'created'
+                ? 'border-[#1C1917] bg-[#1C1917] text-[#FBF9F5]'
+                : 'border-[#D6CEBE] bg-[#FBF9F5] text-[#1C1917] hover:bg-[#EBE5D8]'
+            }`}
+          >
+            <FolderOpen className="w-3.5 h-3.5" />
+            Created Caches ({totalCreatedMdAdCount})
+          </button>
+
+          <button
+            type="button"
             onClick={() => setCompareMode((v) => !v)}
             className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
               compareMode
@@ -543,361 +815,347 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
         </div>
       )}
 
-      {/* Steps 1–3: One-Time MD Cache, Shared Non-Moon Transits, One-Time AD Cache */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
-        {/* Step 1: One-Time MD Cache with MD Dropdown + Age */}
-        <section className="border border-[#E5DFD3] rounded-lg bg-[#FBF9F5] p-5 space-y-4">
-          <div className="flex items-baseline justify-between gap-2">
-            <div>
-              <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[#9A3412]">
-                Step 1 · One-Time MD Cache
-              </span>
-              <h2 className="font-serif text-lg font-semibold text-[#1C1917]">
-                Select MD &amp; Age Bracket
-              </h2>
-            </div>
-            <span className="font-mono text-xs text-[#57534E]">
-              {currentMdCache ? 'Locked ✓' : 'One-Time'}
-            </span>
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-              Mahadasha (MD) to Create
-            </label>
-            <select
-              value={mdLord}
-              onChange={(e) => handleSelectMd(e.target.value)}
-              className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-2 text-xs font-medium text-[#1C1917]"
-            >
-              {bundle.dashaMasterTree.mahadashas.map((m) => {
-                const isCached = Boolean(findMd(activeBucket, m.mdLord));
-                return (
-                  <option key={m.index} value={m.mdLord}>
-                    MD #{m.index}: {m.mdLord} ({m.startDate}..{m.endDate})
-                    {isCached ? ' — Created ✓' : ''}
-                  </option>
-                );
-              })}
-            </select>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-                MD Age From
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={115}
-                disabled={Boolean(currentMdCache)}
-                value={mdAgeFrom}
-                onChange={(e) => setMdAgeFrom(e.target.value)}
-                className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-1.5 font-mono text-xs tabular-nums disabled:opacity-60"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-                MD Age To
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={120}
-                disabled={Boolean(currentMdCache)}
-                value={mdAgeTo}
-                onChange={(e) => setMdAgeTo(e.target.value)}
-                className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-1.5 font-mono text-xs tabular-nums disabled:opacity-60"
-              />
-            </div>
-          </div>
-
-          <div className="space-y-1">
-            <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-              Optional MD Prompt Focus
-            </label>
-            <textarea
-              rows={2}
-              disabled={Boolean(currentMdCache)}
-              value={mdCustomPrompt}
-              onChange={(e) => setMdCustomPrompt(e.target.value)}
-              placeholder="Optional instructions for MD natal promise weighting..."
-              className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] p-2 text-xs text-[#1C1917] disabled:opacity-60"
-            />
-          </div>
-
-          <p className="font-mono text-[11px] text-[#57534E]">
-            Policy: Pure Natal + Age Bracket · Moon transits always excluded.
-          </p>
-
-          <button
-            type="button"
-            disabled={busyStep !== null || Boolean(currentMdCache)}
-            onClick={handleRunMd}
-            className={`w-full inline-flex items-center justify-center gap-2 rounded-md px-4 py-2 text-xs font-medium transition-colors ${
-              currentMdCache
-                ? 'border border-[#14532D]/30 bg-[#14532D]/10 text-[#14532D] cursor-not-allowed'
-                : 'bg-[#1C1917] text-[#FBF9F5] hover:bg-[#1C1917]/85 disabled:opacity-60'
-            }`}
-          >
-            {currentMdCache ? (
-              <>
-                <Lock className="w-3.5 h-3.5" />
-                {mdLord} MD Cache Created (Locked)
-              </>
-            ) : (
-              <>
-                <Play className="w-3.5 h-3.5" />
-                {busyStep === 'md'
-                  ? `Creating ${mdLord} MD Cache...`
-                  : `Create MD Cache (${mdLord} · ${profileLabel})`}
-              </>
-            )}
-          </button>
-        </section>
-
-        {/* Step 2: Shared Non-Moon Transits */}
-        <section className="border border-[#E5DFD3] rounded-lg bg-[#FBF9F5] p-5 space-y-4">
-          <div className="flex items-baseline justify-between gap-2">
-            <div>
-              <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[#1E3A8A]">
-                Step 2 · Non-Moon Transits
-              </span>
-              <h2 className="font-serif text-lg font-semibold text-[#1C1917]">
-                Ingest &amp; Strip Moon ({adLord})
-              </h2>
-            </div>
-            <span className="font-mono text-xs text-[#57534E]">
-              {currentTransit ? `${currentTransit.monthsFound.length} mo ✓` : 'Pending'}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-3 gap-1 p-1 bg-[#EBE5D8] rounded-md">
-            {(
-              [
-                ['sample', 'Sample', Database],
-                ['rest', 'REST', Globe],
-                ['raw', 'Paste', FileText],
-              ] as const
-            ).map(([m, lbl, Icon]) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setTransitMode(m)}
-                className={`flex items-center justify-center gap-1 px-2 py-1.5 text-xs font-medium rounded transition-colors ${
-                  transitMode === m ? 'bg-[#FBF9F5] text-[#1C1917] shadow-xs' : 'text-[#57534E]'
-                }`}
-              >
-                <Icon className="w-3 h-3" />
-                {lbl}
-              </button>
-            ))}
-          </div>
-
-          {transitMode === 'rest' && (
-            <div className="grid grid-cols-2 gap-2">
-              <input
-                type="text"
-                value={transitFromDate}
-                onChange={(e) => setTransitFromDate(e.target.value)}
-                placeholder="YYYY-MM-DD"
-                className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1.5 font-mono text-xs"
-              />
-              <input
-                type="text"
-                value={transitToDate}
-                onChange={(e) => setTransitToDate(e.target.value)}
-                placeholder="YYYY-MM-DD"
-                className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1.5 font-mono text-xs"
-              />
-            </div>
-          )}
-
-          {transitMode === 'raw' && (
-            <textarea
-              rows={3}
-              value={rawTransitText}
-              onChange={(e) => setRawTransitText(e.target.value)}
-              placeholder="Paste Gochara transit dump..."
-              className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] p-2 font-mono text-xs"
-            />
-          )}
-
-          {currentTransit && (
-            <div className="text-[11px] font-mono tabular-nums text-[#57534E]">
-              {(currentTransit.rawBytes / 1024).toFixed(1)} KB →{' '}
-              {(currentTransit.noMoonBytes / 1024).toFixed(1)} KB (
-              {currentTransit.compressionRatioPercent}% Moon stripped)
-            </div>
-          )}
-
-          <p className="font-mono text-[11px] text-[#57534E]">
-            Policy: Moon stripped for AD Cache; full Moon preserved in raw bundle for PD Event
-            Ledgers.
-          </p>
-
-          <button
-            type="button"
-            disabled={busyStep !== null}
-            onClick={handleIngestTransit}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-md border border-[#1E3A8A] bg-[#1E3A8A] px-4 py-2 text-xs font-medium text-[#FBF9F5] hover:bg-[#1E3A8A]/90 disabled:opacity-60 transition-colors"
-          >
-            {busyStep === 'transit' ? 'Stripping Moon & Saving...' : `Load Transits (${mdLord} > ${adLord})`}
-          </button>
-        </section>
-
-        {/* Step 3: One-Time AD Cache with AD Dropdown + Age + AD Prompt */}
-        <section className="border border-[#E5DFD3] rounded-lg bg-[#FBF9F5] p-5 space-y-4">
-          <div className="flex items-baseline justify-between gap-2">
-            <div>
-              <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[#9A3412]">
-                Step 3 · One-Time AD Cache
-              </span>
-              <h2 className="font-serif text-lg font-semibold text-[#1C1917]">
-                Select AD, Age &amp; Prompt
-              </h2>
-            </div>
-            <span className="font-mono text-xs text-[#57534E]">
-              {currentAdCache ? 'Locked ✓' : 'One-Time'}
-            </span>
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-              Antardasha (AD) to Fire ({mdLord} MD)
-            </label>
-            <select
-              value={adLord}
-              onChange={(e) => handleSelectAd(e.target.value)}
-              className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-2 text-xs font-medium text-[#1C1917]"
-            >
-              {(selectedMdObj?.ads || []).map((a) => {
-                const isCached = Boolean(findAd(activeBucket, mdLord, a.adLord));
-                return (
-                  <option key={a.code} value={a.adLord}>
-                    AD #{a.code}: {a.adLord} ({a.startDate}..{a.endDate})
-                    {isCached ? ' — Created ✓' : ''}
-                  </option>
-                );
-              })}
-            </select>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-                AD Age From
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={115}
-                disabled={Boolean(currentAdCache)}
-                value={adAgeFrom}
-                onChange={(e) => setAdAgeFrom(e.target.value)}
-                className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-1.5 font-mono text-xs tabular-nums disabled:opacity-60"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-                AD Age To
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={120}
-                disabled={Boolean(currentAdCache)}
-                value={adAgeTo}
-                onChange={(e) => setAdAgeTo(e.target.value)}
-                className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-1.5 font-mono text-xs tabular-nums disabled:opacity-60"
-              />
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-                AD Prompt Instruction
-              </label>
-              <button
-                type="button"
-                onClick={handleToggleAdPromptPreview}
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1E3A8A] hover:underline"
-              >
-                <Eye className="w-3 h-3" />
-                {loadingAdPromptPreview
-                  ? 'Loading...'
-                  : showAdPromptPreview
-                    ? 'Hide Full Prompt'
-                    : 'Preview AD Prompt'}
-              </button>
-            </div>
-            <textarea
-              rows={2}
-              disabled={Boolean(currentAdCache)}
-              value={adCustomPrompt}
-              onChange={(e) => setAdCustomPrompt(e.target.value)}
-              placeholder={`Enter AD focus/prompt for ${mdLord} > ${adLord} (e.g., evaluate job restart vs. business)...`}
-              className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] p-2 text-xs text-[#1C1917] disabled:opacity-60"
-            />
-          </div>
-
-          {showAdPromptPreview && adPromptPreview && (
-            <div className="rounded border border-[#D6CEBE] bg-[#F3EFE6]/70 p-2.5 space-y-1">
-              <div className="font-mono text-[10px] font-semibold text-[#9A3412]">
-                {adPromptPreview.targetWindowLabel} · ~
-                {adPromptPreview.metrics.estimatedTokens.toLocaleString()} tokens (Moon Excluded)
+      {/* Steps 1 & 2: One-Time MD Cache + One-Time AD Cache (Background Non-Moon Transits) */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+        {/* Step 1: One-Time MD Cache with MD Dropdown + Age + Fallback */}
+        <section className="border border-[#E5DFD3] rounded-lg bg-[#FBF9F5] p-5 flex flex-col justify-between gap-4">
+          <div className="space-y-4">
+            <div className="flex items-baseline justify-between gap-2">
+              <div>
+                <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[#9A3412]">
+                  Step 1 · One-Time MD Cache
+                </span>
+                <h2 className="font-serif text-lg font-semibold text-[#1C1917]">
+                  Select MD &amp; Age Bracket
+                </h2>
               </div>
-              <pre className="max-h-36 overflow-auto font-mono text-[10px] leading-relaxed text-[#1C1917] whitespace-pre-wrap">
-                {adPromptPreview.systemInstruction}
-                {'\n\n'}
-                {adPromptPreview.userPrompt.slice(0, 1400)}...
-              </pre>
+              <span className="font-mono text-xs text-[#57534E]">
+                {currentMdCache ? 'Locked ✓' : 'One-Time'}
+              </span>
             </div>
-          )}
 
-          <p className="font-mono text-[11px] text-[#57534E]">
-            Policy: Moon transits always excluded from AD Cache.
-          </p>
+            <div className="space-y-1.5">
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                Mahadasha (MD) to Create
+              </label>
+              <select
+                value={mdLord}
+                onChange={(e) => handleSelectMd(e.target.value)}
+                className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-2 text-xs font-medium text-[#1C1917]"
+              >
+                {bundle.dashaMasterTree.mahadashas.map((m) => {
+                  const isCached = Boolean(findMd(activeBucket, m.mdLord));
+                  return (
+                    <option key={m.index} value={m.mdLord}>
+                      MD #{m.index}: {m.mdLord} ({m.startDate}..{m.endDate})
+                      {isCached ? ' — Created ✓' : ''}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
 
-          <button
-            type="button"
-            disabled={busyStep !== null || !currentMdCache || Boolean(currentAdCache)}
-            onClick={handleRunAd}
-            className={`w-full inline-flex items-center justify-center gap-2 rounded-md px-4 py-2 text-xs font-medium transition-colors ${
-              currentAdCache
-                ? 'border border-[#14532D]/30 bg-[#14532D]/10 text-[#14532D] cursor-not-allowed'
-                : !currentMdCache
-                  ? 'border border-[#D6CEBE] bg-[#EBE5D8] text-[#57534E] cursor-not-allowed'
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                  MD Age From
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={115}
+                  disabled={Boolean(currentMdCache)}
+                  value={mdAgeFrom}
+                  onChange={(e) => setMdAgeFrom(e.target.value)}
+                  className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-1.5 font-mono text-xs tabular-nums disabled:opacity-60"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                  MD Age To
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={120}
+                  disabled={Boolean(currentMdCache)}
+                  value={mdAgeTo}
+                  onChange={(e) => setMdAgeTo(e.target.value)}
+                  className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-1.5 font-mono text-xs tabular-nums disabled:opacity-60"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                Optional MD Prompt Focus
+              </label>
+              <textarea
+                rows={2}
+                disabled={Boolean(currentMdCache)}
+                value={mdCustomPrompt}
+                onChange={(e) => setMdCustomPrompt(e.target.value)}
+                placeholder="Optional instructions for MD natal promise weighting..."
+                className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] p-2 text-xs text-[#1C1917] disabled:opacity-60"
+              />
+            </div>
+
+            <p className="font-mono text-[11px] text-[#57534E]">
+              Policy: Pure Natal + Age Bracket · Moon transits always excluded.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busyStep !== null || Boolean(currentMdCache)}
+              onClick={handleRunMd}
+              className={`flex-1 min-w-[190px] inline-flex items-center justify-center gap-2 rounded-md px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                currentMdCache
+                  ? 'border border-[#14532D]/30 bg-[#14532D]/10 text-[#14532D] cursor-not-allowed'
                   : 'bg-[#1C1917] text-[#FBF9F5] hover:bg-[#1C1917]/85 disabled:opacity-60'
-            }`}
-          >
-            {currentAdCache ? (
-              <>
-                <Lock className="w-3.5 h-3.5" />
-                {adLord} AD Cache Created (Locked)
-              </>
-            ) : !currentMdCache ? (
-              `Create ${mdLord} MD Cache First`
-            ) : (
-              <>
-                <Play className="w-3.5 h-3.5" />
-                {busyStep === 'ad'
-                  ? `Firing ${adLord} AD Cache...`
-                  : `Fire AD Cache (${mdLord} > ${adLord})`}
-              </>
+              }`}
+            >
+              {currentMdCache ? (
+                <>
+                  <Lock className="w-3.5 h-3.5" />
+                  {mdLord} MD Cache Created (Locked)
+                </>
+              ) : (
+                <>
+                  <Play className="w-3.5 h-3.5" />
+                  {busyStep === 'md'
+                    ? `Creating ${mdLord} MD Cache...`
+                    : `Create MD Cache (${mdLord} · ${profileLabel})`}
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={busyStep !== null}
+              onClick={() => openFallbackModal('MD')}
+              className="inline-flex items-center justify-center gap-1.5 rounded-md border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-2 text-xs font-medium text-[#1E3A8A] hover:bg-[#EBE5D8] disabled:opacity-50 transition-colors whitespace-nowrap"
+            >
+              <Terminal className="w-3.5 h-3.5" />
+              Consolidated Prompt / Fallback
+            </button>
+          </div>
+        </section>
+
+        {/* Step 2: One-Time AD Cache with AD Dropdown + Age + AD Prompt + Background Non-Moon Transits */}
+        <section className="border border-[#E5DFD3] rounded-lg bg-[#FBF9F5] p-5 flex flex-col justify-between gap-4">
+          <div className="space-y-4">
+            <div className="flex items-baseline justify-between gap-2">
+              <div>
+                <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[#9A3412]">
+                  Step 2 · One-Time AD Cache
+                </span>
+                <h2 className="font-serif text-lg font-semibold text-[#1C1917]">
+                  Select AD, Age &amp; Prompt
+                </h2>
+              </div>
+              <span className="font-mono text-xs text-[#57534E]">
+                {currentAdCache ? 'Locked ✓' : 'One-Time'}
+              </span>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                Antardasha (AD) to Fire ({mdLord} MD)
+              </label>
+              <select
+                value={adLord}
+                onChange={(e) => handleSelectAd(e.target.value)}
+                className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-2 text-xs font-medium text-[#1C1917]"
+              >
+                {(selectedMdObj?.ads || []).map((a) => {
+                  const isCached = Boolean(findAd(activeBucket, mdLord, a.adLord));
+                  return (
+                    <option key={a.code} value={a.adLord}>
+                      AD #{a.code}: {a.adLord} ({a.startDate}..{a.endDate})
+                      {isCached ? ' — Created ✓' : ''}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                  AD Age From
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={115}
+                  disabled={Boolean(currentAdCache)}
+                  value={adAgeFrom}
+                  onChange={(e) => setAdAgeFrom(e.target.value)}
+                  className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-1.5 font-mono text-xs tabular-nums disabled:opacity-60"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                  AD Age To
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={120}
+                  disabled={Boolean(currentAdCache)}
+                  value={adAgeTo}
+                  onChange={(e) => setAdAgeTo(e.target.value)}
+                  className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-1.5 font-mono text-xs tabular-nums disabled:opacity-60"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                  AD Prompt Instruction
+                </label>
+                <button
+                  type="button"
+                  onClick={handleToggleAdPromptPreview}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1E3A8A] hover:underline"
+                >
+                  <Eye className="w-3 h-3" />
+                  {loadingAdPromptPreview
+                    ? 'Loading...'
+                    : showAdPromptPreview
+                      ? 'Hide Full Prompt'
+                      : 'Preview AD Prompt'}
+                </button>
+              </div>
+              <textarea
+                rows={2}
+                disabled={Boolean(currentAdCache)}
+                value={adCustomPrompt}
+                onChange={(e) => setAdCustomPrompt(e.target.value)}
+                placeholder={`Enter AD focus/prompt for ${mdLord} > ${adLord} (e.g., evaluate job restart vs. business)...`}
+                className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] p-2 text-xs text-[#1C1917] disabled:opacity-60"
+              />
+            </div>
+
+            {showAdPromptPreview && adPromptPreview && (
+              <div className="rounded border border-[#D6CEBE] bg-[#F3EFE6]/70 p-2.5 space-y-1">
+                <div className="font-mono text-[10px] font-semibold text-[#9A3412]">
+                  {adPromptPreview.targetWindowLabel} · ~
+                  {adPromptPreview.metrics.estimatedTokens.toLocaleString()} tokens (Moon Excluded)
+                </div>
+                <pre className="max-h-36 overflow-auto font-mono text-[10px] leading-relaxed text-[#1C1917] whitespace-pre-wrap">
+                  {adPromptPreview.systemInstruction}
+                  {'\n\n'}
+                  {adPromptPreview.userPrompt.slice(0, 1400)}...
+                </pre>
+              </div>
             )}
-          </button>
+
+            <div className="space-y-1.5 font-mono text-[11px] text-[#57534E]">
+              <div>
+                Policy: Moon transits always excluded · Background non-Moon transits:{' '}
+                {currentTransit ? (
+                  <span className="text-[#14532D] font-semibold">
+                    Ready ({currentTransit.monthsFound.length} mo ·{' '}
+                    {currentTransit.compressionRatioPercent}% Moon stripped)
+                  </span>
+                ) : transitStatus === 'fetching' ? (
+                  <span className="text-[#1E3A8A]">Fetching automatically...</span>
+                ) : transitStatus === 'error' ? (
+                  <span className="text-[#9A3412]">
+                    Auto-fetch failed ({transitErrorMsg})
+                  </span>
+                ) : (
+                  <span>Auto-loaded in background</span>
+                )}
+              </div>
+              {transitStatus === 'error' && !currentTransit && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowEmergencyRawTransit((v) => !v)}
+                    className="text-[#1E3A8A] underline hover:text-[#1C1917]"
+                  >
+                    {showEmergencyRawTransit
+                      ? 'Hide raw transit fallback paste'
+                      : 'Or paste raw Gochara transit dump if REST host is offline'}
+                  </button>
+                  {showEmergencyRawTransit && (
+                    <div className="mt-2 space-y-2">
+                      <textarea
+                        rows={3}
+                        value={rawTransitText}
+                        onChange={(e) => setRawTransitText(e.target.value)}
+                        placeholder="Paste raw Gochara transit dump..."
+                        className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] p-2 font-mono text-xs text-[#1C1917]"
+                      />
+                      <button
+                        type="button"
+                        disabled={busyStep === 'transit' || !rawTransitText.trim()}
+                        onClick={handleSaveEmergencyRawTransit}
+                        className="rounded border border-[#1E3A8A] bg-[#1E3A8A] px-3 py-1.5 text-xs font-medium text-[#FBF9F5] disabled:opacity-50"
+                      >
+                        {busyStep === 'transit' ? 'Saving...' : 'Save Transit Dump'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busyStep !== null || !currentMdCache || Boolean(currentAdCache)}
+              onClick={handleRunAd}
+              className={`flex-1 min-w-[190px] inline-flex items-center justify-center gap-2 rounded-md px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                currentAdCache
+                  ? 'border border-[#14532D]/30 bg-[#14532D]/10 text-[#14532D] cursor-not-allowed'
+                  : !currentMdCache
+                    ? 'border border-[#D6CEBE] bg-[#EBE5D8] text-[#57534E] cursor-not-allowed'
+                    : 'bg-[#1C1917] text-[#FBF9F5] hover:bg-[#1C1917]/85 disabled:opacity-60'
+              }`}
+            >
+              {currentAdCache ? (
+                <>
+                  <Lock className="w-3.5 h-3.5" />
+                  {adLord} AD Cache Created (Locked)
+                </>
+              ) : !currentMdCache ? (
+                `Create ${mdLord} MD Cache First`
+              ) : (
+                <>
+                  <Play className="w-3.5 h-3.5" />
+                  {busyStep === 'ad'
+                    ? `Firing ${adLord} AD Cache...`
+                    : `Fire AD Cache (${mdLord} > ${adLord})`}
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={busyStep !== null || !currentMdCache}
+              onClick={() => openFallbackModal('AD')}
+              className="inline-flex items-center justify-center gap-1.5 rounded-md border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-2 text-xs font-medium text-[#1E3A8A] hover:bg-[#EBE5D8] disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+            >
+              <Terminal className="w-3.5 h-3.5" />
+              Consolidated Prompt / Fallback
+            </button>
+          </div>
         </section>
       </div>
 
-      {/* Step 4: PD Cache -> Creates the 7 Event Ledgers (Moon Included, Requires Locked MD + AD) */}
+      {/* Step 3: PD Cache -> Creates the 7 Event Ledgers (Moon Included, Requires Locked MD + AD) */}
       <section className="border border-[#E5DFD3] rounded-lg bg-[#FBF9F5] p-6 space-y-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between border-b border-[#E5DFD3] pb-4">
           <div className="space-y-1.5">
             <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[#9A3412]">
-              Step 4 · PD Cache → Generates Event Ledgers (Moon Included)
+              Step 3 · PD Cache → Generates Event Ledgers (Moon Included)
             </span>
             <h2 className="font-serif text-xl font-semibold text-[#1C1917]">
               PD Event Ledgers (7 Standalone Domains for {mdLord} &gt; {adLord})
@@ -916,8 +1174,8 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                 {adLord} AD Cache {currentAdCache ? '✓' : 'Required'}
               </strong>{' '}
               ·{' '}
-              <strong className={currentTransit ? 'text-[#14532D]' : 'text-[#9A3412]'}>
-                Full Moon Transits {currentTransit ? '✓' : 'Required'}
+              <strong className={currentTransit ? 'text-[#14532D]' : 'text-[#1E3A8A]'}>
+                Full Moon Transits {currentTransit ? '✓' : '(Auto in Background)'}
               </strong>
             </p>
           </div>
@@ -957,6 +1215,16 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                 ? 'Running 7 Event Ledgers...'
                 : `Generate All 7 Event Ledgers (${profileLabel})`}
             </button>
+
+            <button
+              type="button"
+              disabled={busyStep !== null || !canGeneratePdLedgers}
+              onClick={() => openFallbackModal('PD')}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-2 text-xs font-medium text-[#1E3A8A] hover:bg-[#EBE5D8] disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+            >
+              <Terminal className="w-3.5 h-3.5" />
+              Consolidated Prompt / Fallback
+            </button>
           </div>
         </div>
 
@@ -991,14 +1259,24 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                 </div>
 
                 <div className="flex items-center justify-between gap-2 pt-1">
-                  <button
-                    type="button"
-                    disabled={busyStep !== null || !canGeneratePdLedgers}
-                    onClick={() => handleRunSingleDomainLedger(dom.id)}
-                    className="rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-[11px] font-medium text-[#1C1917] hover:bg-[#EBE5D8] disabled:opacity-45 disabled:cursor-not-allowed"
-                  >
-                    {saved ? 'Rebuild' : 'Generate'}
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={busyStep !== null || !canGeneratePdLedgers}
+                      onClick={() => handleRunSingleDomainLedger(dom.id)}
+                      className="rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-[11px] font-medium text-[#1C1917] hover:bg-[#EBE5D8] disabled:opacity-45 disabled:cursor-not-allowed"
+                    >
+                      {saved ? 'Rebuild' : 'Generate'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyStep !== null || !canGeneratePdLedgers}
+                      onClick={() => openFallbackModal('PD', dom.id)}
+                      className="rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2 py-1 text-[11px] font-medium text-[#1E3A8A] hover:bg-[#EBE5D8] disabled:opacity-45 disabled:cursor-not-allowed"
+                    >
+                      Fallback
+                    </button>
+                  </div>
                   <button
                     type="button"
                     onClick={() => {
@@ -1016,32 +1294,39 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
         </div>
       </section>
 
-      {/* THREE SEPARATE LEDGERS: 1) MD Cache Ledger  2) AD Cache Ledger  3) PD Event Ledgers */}
+      {/* THREE SEPARATE LEDGERS + CREATED CACHES DIRECTORY */}
       <div className="border border-[#E5DFD3] rounded-lg bg-[#FBF9F5] overflow-hidden">
         <div className="border-b border-[#E5DFD3] bg-[#F3EFE6]/70 px-5 py-3 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-1 p-1 bg-[#EBE5D8] rounded-md">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-[#EBE5D8] rounded-md">
             {(
               [
                 [
                   'md',
-                  `1. MD Cache Ledger (${activeBucket?.mdCaches.length || 0} saved)`,
+                  `1. MD Cache Ledger (${activeBucket?.mdCaches.length || 0})`,
                 ],
                 [
                   'ad',
-                  `2. AD Cache Ledger (${activeBucket?.adCaches.length || 0} saved)`,
+                  `2. AD Cache Ledger (${activeBucket?.adCaches.length || 0})`,
                 ],
                 [
                   'pd',
                   `3. PD Event Ledger: ${activeDomainId}.json (${currentDomainLedger?.totalTriggers || 0})`,
+                ],
+                [
+                  'created',
+                  `Created Caches Directory (${totalCreatedMdAdCount})`,
                 ],
               ] as const
             ).map(([t, label]) => (
               <button
                 key={t}
                 type="button"
-                onClick={() => setLedgerViewTab(t)}
+                onClick={() => {
+                  setCompareMode(false);
+                  setLedgerViewTab(t);
+                }}
                 className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                  ledgerViewTab === t
+                  !compareMode && ledgerViewTab === t
                     ? 'bg-[#FBF9F5] text-[#1C1917] shadow-xs'
                     : 'text-[#57534E] hover:text-[#1C1917]'
                 }`}
@@ -1051,7 +1336,32 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
             ))}
           </div>
 
-          {loadingCaches && <span className="text-xs text-[#57534E]">Refreshing...</span>}
+          <div className="flex items-center gap-3">
+            {!compareMode && (ledgerViewTab === 'md' || ledgerViewTab === 'ad') && (
+              <div className="flex items-center gap-1 p-0.5 bg-[#EBE5D8] rounded">
+                <button
+                  type="button"
+                  onClick={() => setRawJsonMode(false)}
+                  className={`px-2.5 py-1 text-[11px] font-medium rounded ${
+                    !rawJsonMode ? 'bg-[#FBF9F5] text-[#1C1917] shadow-xs' : 'text-[#57534E]'
+                  }`}
+                >
+                  Formatted
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRawJsonMode(true)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded ${
+                    rawJsonMode ? 'bg-[#FBF9F5] text-[#1C1917] shadow-xs' : 'text-[#57534E]'
+                  }`}
+                >
+                  <FileJson className="w-3 h-3" />
+                  Raw JSON
+                </button>
+              </div>
+            )}
+            {loadingCaches && <span className="text-xs text-[#57534E]">Refreshing...</span>}
+          </div>
         </div>
 
         <div className="p-6">
@@ -1191,6 +1501,212 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
             </div>
           ) : (
             <>
+              {/* CREATED CACHES DIRECTORY (ALL MD & AD CACHES ON DISK) */}
+              {ledgerViewTab === 'created' && (
+                <div className="space-y-6">
+                  <div className="border-b border-[#E5DFD3] pb-3 flex flex-wrap items-baseline justify-between gap-3">
+                    <div>
+                      <h3 className="font-serif text-lg font-semibold text-[#1C1917]">
+                        Created MD &amp; AD Caches Stored on System
+                      </h3>
+                      <p className="text-xs text-[#57534E]">
+                        Server folder:{' '}
+                        <span className="font-mono text-[#1C1917]">
+                          data/profiles/{bundle.profile.personId}/caches/
+                        </span>{' '}
+                        · Inspect any one-time MD Cache or AD Cache saved for Gemini or Anthropic
+                        Claude.
+                      </p>
+                    </div>
+                    <span className="font-mono text-xs tabular-nums text-[#57534E]">
+                      {totalCreatedMdAdCount} cache file(s) found
+                    </span>
+                  </div>
+
+                  {totalCreatedMdAdCount === 0 ? (
+                    <div className="border border-dashed border-[#D6CEBE] rounded-md p-6 text-center text-xs text-[#57534E]">
+                      No MD Cache or AD Cache files have been created yet for{' '}
+                      <span className="font-mono text-[#1C1917]">{bundle.profile.personId}</span>.
+                      Use Steps 1 &amp; 2 above (or Manual Fallback) to create your one-time MD and
+                      AD caches.
+                    </div>
+                  ) : (
+                    <div className="space-y-6">
+                      {(['gemini', 'anthropic'] as const).map((prof) => {
+                        const bucket = prof === 'gemini' ? geminiBucket : anthropicBucket;
+                        const mdList = bucket?.mdCaches || [];
+                        const adList = bucket?.adCaches || [];
+                        if (mdList.length === 0 && adList.length === 0) return null;
+
+                        return (
+                          <div key={prof} className="space-y-3">
+                            <div className="flex items-center justify-between">
+                              <h4
+                                className={`font-serif text-base font-semibold ${
+                                  prof === 'gemini' ? 'text-[#9A3412]' : 'text-[#1E3A8A]'
+                                }`}
+                              >
+                                {getModelProfileLabel(prof)} Profile ({mdList.length} MD ·{' '}
+                                {adList.length} AD)
+                              </h4>
+                              <span className="font-mono text-[11px] text-[#57534E]">
+                                {prof === activeProfile ? 'Active Logged-In Profile' : 'Saved Profile'}
+                              </span>
+                            </div>
+
+                            <div className="divide-y divide-[#E5DFD3] border border-[#E5DFD3] rounded-md">
+                              {mdList.map((m) => {
+                                const fileName = `md_${m.mdLord.toLowerCase().replace(/[^a-z0-9]/g, '')}.json`;
+                                const itemKey = `${prof}:md:${m.mdLord}`;
+                                const isExpanded = expandedCreatedJsonKey === itemKey;
+                                return (
+                                  <div key={itemKey} className="p-4 space-y-3">
+                                    <div className="flex flex-wrap items-center justify-between gap-3">
+                                      <div className="space-y-1">
+                                        <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                                          <span className="font-semibold text-[#9A3412]">
+                                            MD CACHE
+                                          </span>
+                                          <span className="font-semibold text-[#1C1917]">
+                                            {m.mdLord} MD
+                                          </span>
+                                          <span className="text-[#57534E]">({m.mdSpan})</span>
+                                          <span className="text-[#57534E]">
+                                            · Age {m.ageBracket.from}–{m.ageBracket.to} yrs
+                                          </span>
+                                        </div>
+                                        <div className="font-mono text-[11px] text-[#57534E]">
+                                          data/profiles/{bundle.profile.personId}/caches/{prof}/
+                                          {fileName} · {m.modelUsed} ·{' '}
+                                          {new Date(m.generatedAt).toLocaleString()}
+                                        </div>
+                                      </div>
+
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        {prof === activeProfile && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              handleSelectMd(m.mdLord);
+                                              setRawJsonMode(false);
+                                              setLedgerViewTab('md');
+                                            }}
+                                            className="rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8]"
+                                          >
+                                            Open Ledger
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setExpandedCreatedJsonKey(isExpanded ? null : itemKey)
+                                          }
+                                          className="inline-flex items-center gap-1 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-xs font-medium text-[#1E3A8A] hover:bg-[#EBE5D8]"
+                                        >
+                                          <FileJson className="w-3.5 h-3.5" />
+                                          {isExpanded ? 'Hide JSON' : 'View JSON'}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleCopyCacheJson(itemKey, m)}
+                                          className="inline-flex items-center gap-1 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8]"
+                                        >
+                                          <Copy className="w-3 h-3" />
+                                          {copiedCacheKey === itemKey ? 'Copied' : 'Copy'}
+                                        </button>
+                                      </div>
+                                    </div>
+
+                                    {isExpanded && (
+                                      <pre className="max-h-[420px] overflow-auto rounded border border-[#D6CEBE] bg-[#F3EFE6]/60 p-3 font-mono text-[11px] leading-relaxed text-[#1C1917] whitespace-pre-wrap">
+                                        {JSON.stringify(m, null, 2)}
+                                      </pre>
+                                    )}
+                                  </div>
+                                );
+                              })}
+
+                              {adList.map((a) => {
+                                const adFileKey = `${a.mdLord.toLowerCase().replace(/[^a-z0-9]/g, '')}_${a.adLord.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+                                const fileName = `ad_${adFileKey}.json`;
+                                const itemKey = `${prof}:ad:${adFileKey}`;
+                                const isExpanded = expandedCreatedJsonKey === itemKey;
+                                return (
+                                  <div key={itemKey} className="p-4 space-y-3">
+                                    <div className="flex flex-wrap items-center justify-between gap-3">
+                                      <div className="space-y-1">
+                                        <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                                          <span className="font-semibold text-[#1E3A8A]">
+                                            AD CACHE
+                                          </span>
+                                          <span className="font-semibold text-[#1C1917]">
+                                            {a.mdLord} &gt; {a.adLord} AD
+                                          </span>
+                                          <span className="text-[#57534E]">({a.adSpan})</span>
+                                          <span className="text-[#57534E]">
+                                            · Age {a.ageBracket.from}–{a.ageBracket.to} yrs
+                                          </span>
+                                        </div>
+                                        <div className="font-mono text-[11px] text-[#57534E]">
+                                          data/profiles/{bundle.profile.personId}/caches/{prof}/
+                                          {fileName} · {a.modelUsed} ·{' '}
+                                          {new Date(a.generatedAt).toLocaleString()}
+                                        </div>
+                                      </div>
+
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        {prof === activeProfile && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setMdLord(a.mdLord);
+                                              setAdLord(a.adLord);
+                                              setRawJsonMode(false);
+                                              setLedgerViewTab('ad');
+                                            }}
+                                            className="rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8]"
+                                          >
+                                            Open Ledger
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setExpandedCreatedJsonKey(isExpanded ? null : itemKey)
+                                          }
+                                          className="inline-flex items-center gap-1 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-xs font-medium text-[#1E3A8A] hover:bg-[#EBE5D8]"
+                                        >
+                                          <FileJson className="w-3.5 h-3.5" />
+                                          {isExpanded ? 'Hide JSON' : 'View JSON'}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleCopyCacheJson(itemKey, a)}
+                                          className="inline-flex items-center gap-1 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8]"
+                                        >
+                                          <Copy className="w-3 h-3" />
+                                          {copiedCacheKey === itemKey ? 'Copied' : 'Copy'}
+                                        </button>
+                                      </div>
+                                    </div>
+
+                                    {isExpanded && (
+                                      <pre className="max-h-[420px] overflow-auto rounded border border-[#D6CEBE] bg-[#F3EFE6]/60 p-3 font-mono text-[11px] leading-relaxed text-[#1C1917] whitespace-pre-wrap">
+                                        {JSON.stringify(a, null, 2)}
+                                      </pre>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* 1. SEPARATE MD CACHE LEDGER */}
               {ledgerViewTab === 'md' && (
                 <div className="space-y-5">
@@ -1204,24 +1720,36 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                         Moon transits excluded · Locked once created.
                       </p>
                     </div>
-                    {(activeBucket?.mdCaches || []).length > 0 && (
-                      <div className="flex flex-wrap gap-2">
-                        {(activeBucket?.mdCaches || []).map((m) => (
-                          <button
-                            key={m.mdLord}
-                            type="button"
-                            onClick={() => handleSelectMd(m.mdLord)}
-                            className={`rounded border px-2.5 py-1 font-mono text-xs transition-colors ${
-                              m.mdLord.toLowerCase() === mdLord.toLowerCase()
-                                ? 'border-[#9A3412] bg-[#9A3412] text-[#FBF9F5]'
-                                : 'border-[#D6CEBE] bg-[#FBF9F5] text-[#1C1917] hover:bg-[#EBE5D8]'
-                            }`}
-                          >
-                            {m.mdLord} MD ({m.ageBracket.from}–{m.ageBracket.to}y)
-                          </button>
-                        ))}
-                      </div>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(activeBucket?.mdCaches || []).map((m) => (
+                        <button
+                          key={m.mdLord}
+                          type="button"
+                          onClick={() => handleSelectMd(m.mdLord)}
+                          className={`rounded border px-2.5 py-1 font-mono text-xs transition-colors ${
+                            m.mdLord.toLowerCase() === mdLord.toLowerCase()
+                              ? 'border-[#9A3412] bg-[#9A3412] text-[#FBF9F5]'
+                              : 'border-[#D6CEBE] bg-[#FBF9F5] text-[#1C1917] hover:bg-[#EBE5D8]'
+                          }`}
+                        >
+                          {m.mdLord} MD ({m.ageBracket.from}–{m.ageBracket.to}y)
+                        </button>
+                      ))}
+                      {currentMdCache && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCopyCacheJson(`md-tab:${currentMdCache.mdLord}`, currentMdCache)
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8]"
+                        >
+                          <Copy className="w-3 h-3" />
+                          {copiedCacheKey === `md-tab:${currentMdCache.mdLord}`
+                            ? 'Copied JSON'
+                            : 'Copy JSON'}
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {!currentMdCache ? (
@@ -1229,6 +1757,10 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                       No {profileLabel} MD Cache ledger exists yet for <strong>{mdLord}</strong>.
                       Select your Mahadasha and Age Bracket in Step 1 above to create it once.
                     </p>
+                  ) : rawJsonMode ? (
+                    <pre className="max-h-[600px] overflow-auto rounded border border-[#E5DFD3] bg-[#F3EFE6]/60 p-4 font-mono text-xs leading-relaxed text-[#1C1917] whitespace-pre-wrap">
+                      {JSON.stringify(currentMdCache, null, 2)}
+                    </pre>
                   ) : (
                     <>
                       <div className="border border-[#E5DFD3] rounded-md p-4 bg-[#F3EFE6]/45 space-y-1 text-xs">
@@ -1300,28 +1832,44 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                         · Moon transits excluded · Locked once created.
                       </p>
                     </div>
-                    {(activeBucket?.adCaches || []).length > 0 && (
-                      <div className="flex flex-wrap gap-2">
-                        {(activeBucket?.adCaches || []).map((a) => (
-                          <button
-                            key={`${a.mdLord}_${a.adLord}`}
-                            type="button"
-                            onClick={() => {
-                              setMdLord(a.mdLord);
-                              setAdLord(a.adLord);
-                            }}
-                            className={`rounded border px-2.5 py-1 font-mono text-xs transition-colors ${
-                              a.mdLord.toLowerCase() === mdLord.toLowerCase() &&
-                              a.adLord.toLowerCase() === adLord.toLowerCase()
-                                ? 'border-[#1E3A8A] bg-[#1E3A8A] text-[#FBF9F5]'
-                                : 'border-[#D6CEBE] bg-[#FBF9F5] text-[#1C1917] hover:bg-[#EBE5D8]'
-                            }`}
-                          >
-                            {a.mdLord} &gt; {a.adLord} ({a.ageBracket.from}–{a.ageBracket.to}y)
-                          </button>
-                        ))}
-                      </div>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(activeBucket?.adCaches || []).map((a) => (
+                        <button
+                          key={`${a.mdLord}_${a.adLord}`}
+                          type="button"
+                          onClick={() => {
+                            setMdLord(a.mdLord);
+                            setAdLord(a.adLord);
+                          }}
+                          className={`rounded border px-2.5 py-1 font-mono text-xs transition-colors ${
+                            a.mdLord.toLowerCase() === mdLord.toLowerCase() &&
+                            a.adLord.toLowerCase() === adLord.toLowerCase()
+                              ? 'border-[#1E3A8A] bg-[#1E3A8A] text-[#FBF9F5]'
+                              : 'border-[#D6CEBE] bg-[#FBF9F5] text-[#1C1917] hover:bg-[#EBE5D8]'
+                          }`}
+                        >
+                          {a.mdLord} &gt; {a.adLord} ({a.ageBracket.from}–{a.ageBracket.to}y)
+                        </button>
+                      ))}
+                      {currentAdCache && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCopyCacheJson(
+                              `ad-tab:${currentAdCache.mdLord}_${currentAdCache.adLord}`,
+                              currentAdCache
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8]"
+                        >
+                          <Copy className="w-3 h-3" />
+                          {copiedCacheKey ===
+                          `ad-tab:${currentAdCache.mdLord}_${currentAdCache.adLord}`
+                            ? 'Copied JSON'
+                            : 'Copy JSON'}
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {!currentAdCache ? (
@@ -1330,8 +1878,13 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                       <strong>
                         {mdLord} &gt; {adLord}
                       </strong>
-                      . Select the AD, Age Bracket, and Prompt in Step 3 above to fire it once.
+                      . Select the AD, Age Bracket, and Prompt in Step 2 above to fire it once (or
+                      import via Manual Fallback).
                     </p>
+                  ) : rawJsonMode ? (
+                    <pre className="max-h-[600px] overflow-auto rounded border border-[#E5DFD3] bg-[#F3EFE6]/60 p-4 font-mono text-xs leading-relaxed text-[#1C1917] whitespace-pre-wrap">
+                      {JSON.stringify(currentAdCache, null, 2)}
+                    </pre>
                   ) : (
                     <>
                       <div className="border border-[#E5DFD3] rounded-md p-4 bg-[#F3EFE6]/45 space-y-1.5 text-xs">
@@ -1400,7 +1953,7 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                       not been created yet under{' '}
                       <strong className="text-[#1C1917]">{profileLabel}</strong> for {mdLord} &gt;{' '}
                       {adLord}. Ensure MD Cache &amp; AD Cache are created, then click{' '}
-                      <em>Generate</em> in Step 4 above.
+                      <em>Generate</em> in Step 3 above (or import via Manual Fallback).
                     </p>
                   ) : (
                     <>
@@ -1518,6 +2071,333 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Consolidated Prompt & Manual Fallback Import Modal (MD, AD, PD) */}
+      {fallbackModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C1917]/45 p-4">
+          <div className="w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-lg border border-[#D6CEBE] bg-[#FBF9F5] shadow-lg">
+            {/* Modal Header */}
+            <div className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-[#E5DFD3] bg-[#F3EFE6] px-6 py-4">
+              <div className="space-y-1">
+                <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[#9A3412]">
+                  Manual Fallback · {fallbackLayer} Layer · {profileLabel} Profile
+                </div>
+                <h3 className="font-serif text-xl font-semibold text-[#1C1917]">
+                  Copy Consolidated Prompt &amp; Import External LLM Cache
+                </h3>
+                <p className="text-xs text-[#57534E]">
+                  Run this consolidated prompt in ChatGPT, Claude Web, or any LLM when your primary
+                  API is unavailable, then paste the JSON output below to build &amp; verify the
+                  saved cache file.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFallbackModalOpen(false)}
+                className="rounded p-1.5 text-[#57534E] hover:bg-[#EBE5D8] hover:text-[#1C1917]"
+                aria-label="Close fallback dialog"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-6">
+              {/* PD Scope Selectors when inside PD Layer Fallback */}
+              {fallbackLayer === 'PD' && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-md border border-[#E5DFD3] bg-[#F3EFE6]/55 p-4">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                      Domain Event Ledger
+                    </label>
+                    <select
+                      value={fallbackDomainId}
+                      onChange={(e) => {
+                        const nextDom = e.target.value as DomainId;
+                        setFallbackDomainId(nextDom);
+                        setFallbackVerification(null);
+                        fetchFallbackPrompt({
+                          layer: 'PD',
+                          domainId: nextDom,
+                          pdScope: fallbackPdScope,
+                          pdIndex: fallbackPdIndex,
+                        });
+                      }}
+                      className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1.5 text-xs font-medium text-[#1C1917]"
+                    >
+                      {LIFELINE_DOMAINS.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.id}.json — {d.shortLabel}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                      PD Fallback Scope
+                    </label>
+                    <select
+                      value={fallbackPdScope}
+                      onChange={(e) => {
+                        const nextScope = e.target.value as 'single' | 'all';
+                        setFallbackPdScope(nextScope);
+                        setFallbackVerification(null);
+                        fetchFallbackPrompt({
+                          layer: 'PD',
+                          domainId: fallbackDomainId,
+                          pdScope: nextScope,
+                          pdIndex: fallbackPdIndex,
+                        });
+                      }}
+                      className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1.5 text-xs font-medium text-[#1C1917]"
+                    >
+                      <option value="single">Single PD Slice (Best for Web LLMs)</option>
+                      <option value="all">All Overlapping PDs in Domain</option>
+                    </select>
+                  </div>
+
+                  {fallbackPdScope === 'single' && (
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                        Target PD Slice (Moon Included)
+                      </label>
+                      <select
+                        value={fallbackPdIndex}
+                        onChange={(e) => {
+                          const nextIdx = Number(e.target.value);
+                          setFallbackPdIndex(nextIdx);
+                          setFallbackVerification(null);
+                          fetchFallbackPrompt({
+                            layer: 'PD',
+                            domainId: fallbackDomainId,
+                            pdScope: fallbackPdScope,
+                            pdIndex: nextIdx,
+                          });
+                        }}
+                        className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1.5 text-xs font-medium text-[#1C1917]"
+                      >
+                        {(selectedAdObj?.pds || []).map((p) => (
+                          <option key={p.index} value={p.index}>
+                            PD #{p.index}: {p.pdLord} ({p.startDate}..{p.endDate})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {fallbackPromptMeta?.alreadyLocked && (fallbackLayer === 'MD' || fallbackLayer === 'AD') && (
+                <div className="rounded-md border border-[#9A3412]/30 bg-[#9A3412]/5 px-4 py-3 text-xs text-[#9A3412]">
+                  Notice: A one-time {fallbackLayer} Cache for this period is already created and
+                  locked on {profileLabel}. You can copy the prompt below for reference, but importing
+                  cannot overwrite a locked cache.
+                </div>
+              )}
+
+              {fallbackError && (
+                <div className="rounded-md border border-[#9A3412]/35 bg-[#9A3412]/10 px-4 py-3 text-xs text-[#9A3412]">
+                  {fallbackError}
+                </div>
+              )}
+
+              {/* Step A: Consolidated Prompt Copy Box */}
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-[#1C1917]">
+                      1. Consolidated Prompt to Run Externally
+                    </h4>
+                    {fallbackPromptMeta && (
+                      <div className="font-mono text-[11px] tabular-nums text-[#57534E]">
+                        {fallbackPromptMeta.targetLabel} ·{' '}
+                        {fallbackPromptMeta.charCount.toLocaleString()} chars (~
+                        {fallbackPromptMeta.estimatedTokens.toLocaleString()} tokens) ·{' '}
+                        {fallbackPromptMeta.transitInfo?.moonIncluded
+                          ? 'Moon Included ✓'
+                          : 'Moon Excluded'}
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={fallbackLoadingPrompt || !fallbackPromptText}
+                    onClick={() => {
+                      navigator.clipboard.writeText(fallbackPromptText);
+                      setFallbackCopiedPrompt(true);
+                      setTimeout(() => setFallbackCopiedPrompt(false), 1800);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[#1C1917] px-3.5 py-2 text-xs font-medium text-[#FBF9F5] hover:bg-[#1C1917]/85 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {fallbackCopiedPrompt ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-[#86EFAC]" />
+                        Prompt Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        Copy Consolidated Prompt
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {fallbackPromptMeta?.difficultyNote && (
+                  <p className="text-[11px] text-[#1E3A8A] bg-[#1E3A8A]/5 border border-[#1E3A8A]/20 rounded px-3 py-2">
+                    {fallbackPromptMeta.difficultyNote}
+                  </p>
+                )}
+
+                <textarea
+                  readOnly
+                  rows={8}
+                  value={
+                    fallbackLoadingPrompt
+                      ? 'Building consolidated prompt and loading background transits...'
+                      : fallbackPromptText
+                  }
+                  className="w-full rounded-md border border-[#D6CEBE] bg-[#F3EFE6]/60 p-3 font-mono text-[11px] leading-relaxed text-[#1C1917]"
+                />
+              </div>
+
+              {/* Step B: Paste External LLM Output & Create Cache */}
+              <div className="space-y-3 border-t border-[#E5DFD3] pt-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-[#1C1917]">
+                      2. Paste Output from ChatGPT / Claude / External LLM
+                    </h4>
+                    <p className="text-xs text-[#57534E]">
+                      Paste the complete JSON output returned by the external system (markdown code
+                      fences are stripped automatically).
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <label className="text-[11px] font-medium text-[#57534E]">Source:</label>
+                    <input
+                      type="text"
+                      value={fallbackSourceLabel}
+                      onChange={(e) => setFallbackSourceLabel(e.target.value)}
+                      placeholder="ChatGPT / Claude Web"
+                      className="w-32 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1.5 font-mono text-xs text-[#1C1917]"
+                    />
+                    <input
+                      ref={fallbackFileInputRef}
+                      type="file"
+                      accept=".json,.txt,application/json,text/plain"
+                      onChange={handleFallbackFileUpload}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => fallbackFileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1.5 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8]"
+                    >
+                      <FileUp className="w-3.5 h-3.5" />
+                      Upload JSON
+                    </button>
+                  </div>
+                </div>
+
+                <textarea
+                  rows={9}
+                  value={fallbackPastedOutput}
+                  onChange={(e) => setFallbackPastedOutput(e.target.value)}
+                  placeholder='Paste the full JSON object here starting with "{" and ending with "}"...'
+                  className="w-full rounded-md border border-[#D6CEBE] bg-[#FBF9F5] p-3 font-mono text-[11px] leading-relaxed text-[#1C1917] focus:border-[#9A3412] focus:outline-none"
+                />
+
+                <div className="flex flex-wrap items-center justify-end gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setFallbackModalOpen(false)}
+                    className="rounded-md border border-[#D6CEBE] bg-[#FBF9F5] px-4 py-2 text-xs font-medium text-[#57534E] hover:bg-[#EBE5D8]"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      fallbackImporting ||
+                      !fallbackPastedOutput.trim() ||
+                      Boolean(
+                        fallbackPromptMeta?.alreadyLocked &&
+                          (fallbackLayer === 'MD' || fallbackLayer === 'AD')
+                      )
+                    }
+                    onClick={handleImportFallbackOutput}
+                    className="inline-flex items-center gap-2 rounded-md bg-[#9A3412] px-5 py-2 text-xs font-medium text-[#FBF9F5] hover:bg-[#7C2D12] disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    {fallbackImporting
+                      ? 'Validating & Saving Cache...'
+                      : `Create ${fallbackLayer} Cache from Fallback Output`}
+                  </button>
+                </div>
+              </div>
+
+              {/* Step C: Verification Receipt after Creation */}
+              {fallbackVerification && fallbackVerification.ok && (
+                <div className="rounded-md border border-[#14532D]/35 bg-[#14532D]/5 p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-[#14532D]">
+                      <Check className="w-4 h-4" />
+                      <span>Fallback Cache Created &amp; Verified Successfully</span>
+                    </div>
+                    <span className="font-mono text-[11px] tabular-nums text-[#14532D]">
+                      {(fallbackVerification.bytes / 1024).toFixed(1)} KB saved
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#1C1917]">{fallbackVerification.summaryText}</p>
+                  <div className="font-mono text-[11px] text-[#57534E]">
+                    File path: <span className="text-[#1C1917]">{fallbackVerification.filePath}</span>
+                  </div>
+                  {fallbackVerification.warnings.length > 0 && (
+                    <ul className="list-disc pl-4 text-xs text-[#9A3412] space-y-0.5">
+                      {fallbackVerification.warnings.map((w, i) => (
+                        <li key={i}>{w}</li>
+                      ))}
+                    </ul>
+                  )}
+                  <div className="pt-1 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCompareMode(false);
+                        setLedgerViewTab(
+                          fallbackVerification.layer === 'MD'
+                            ? 'md'
+                            : fallbackVerification.layer === 'AD'
+                              ? 'ad'
+                              : 'pd'
+                        );
+                        setFallbackModalOpen(false);
+                      }}
+                      className="rounded border border-[#14532D]/40 bg-[#FBF9F5] px-3 py-1.5 text-xs font-medium text-[#14532D] hover:bg-[#EBE5D8]"
+                    >
+                      Open Saved Ledger View
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCompareMode(false);
+                        setLedgerViewTab('created');
+                        setFallbackModalOpen(false);
+                      }}
+                      className="rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-1.5 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8]"
+                    >
+                      View in Created Caches Directory
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
