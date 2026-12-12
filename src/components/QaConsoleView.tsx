@@ -6,7 +6,6 @@ import {
   ChevronUp,
   Clock,
   Copy,
-  Eye,
   Send,
   Sparkles,
 } from 'lucide-react';
@@ -233,7 +232,8 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
 
   const [loading, setLoading] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const [previewLoading, setPreviewLoading] = useState(false);
+  const [promptSyncing, setPromptSyncing] = useState(false);
+  const [promptNotice, setPromptNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<QaResponsePayload | null>(null);
   const [promptPreview, setPromptPreview] = useState<QaPromptPreviewPayload | null>(null);
@@ -246,6 +246,10 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
   const [resultSectionOpen, setResultSectionOpen] = useState(true);
 
   useEffect(() => {
+    setPreviewTab(providerOverride === 'private' ? 'local' : 'public');
+  }, [providerOverride]);
+
+  useEffect(() => {
     if (!loading) {
       return;
     }
@@ -256,6 +260,76 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
     }, 1000);
     return () => window.clearInterval(timer);
   }, [loading]);
+
+  useEffect(() => {
+    const trimmed = question.trim();
+    if (!trimmed) {
+      setPromptPreview(null);
+      setPromptNotice(null);
+      setPromptSyncing(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setPromptSyncing(true);
+      try {
+        const res = await fetch(
+          `/api/profiles/${encodeURIComponent(bundle.profile.personId)}/qa`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              modelProfile: activeProfile,
+              mdLord: pinDashaManually ? mdLord : 'auto',
+              adLord: pinDashaManually ? adLord : 'auto',
+              targetMonth: targetMonth.trim() || undefined,
+              providerOverride,
+              domainFilter,
+              question,
+              previewOnly: true,
+            }),
+          }
+        );
+        const data = await res.json();
+        if (controller.signal.aborted) return;
+        if (!res.ok) {
+          setPromptPreview(null);
+          setPromptNotice(
+            data.error || 'Generate the matching Domain Ledger in Pipeline to construct this prompt.'
+          );
+          return;
+        }
+        setPromptPreview(data as QaPromptPreviewPayload);
+        setPromptNotice(null);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setPromptNotice(
+          err instanceof Error ? err.message : 'Unable to construct prompt for this query yet.'
+        );
+      } finally {
+        if (!controller.signal.aborted) {
+          setPromptSyncing(false);
+        }
+      }
+    }, 280);
+
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [
+    bundle.profile.personId,
+    activeProfile,
+    pinDashaManually,
+    mdLord,
+    adLord,
+    targetMonth,
+    providerOverride,
+    domainFilter,
+    question,
+  ]);
 
   const selectedMdObj =
     bundle.dashaMasterTree.mahadashas.find((m) => m.mdLord === mdLord) ||
@@ -295,34 +369,6 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
       setError(err instanceof Error ? err.message : 'Unexpected Q&A error.');
     } finally {
       setLoading(false);
-    }
-  }
-
-  async function handlePreviewPrompts() {
-    if (!question.trim()) {
-      setError('Enter a question first so the auto-router can resolve the target month and domain.');
-      return;
-    }
-    setPreviewLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(
-        `/api/profiles/${encodeURIComponent(bundle.profile.personId)}/qa`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(buildRequestPayload(true)),
-        }
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not construct Q&A prompt.');
-      setPromptPreview(data as QaPromptPreviewPayload);
-      setPreviewTab(providerOverride === 'private' ? 'local' : 'public');
-      setPromptSectionOpen(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Prompt preview error.');
-    } finally {
-      setPreviewLoading(false);
     }
   }
 
@@ -579,7 +625,7 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
                 <strong className="text-[#1C1917]">Private LLM / Ollama (Default):</strong> No
                 Ollama model is selected yet. Open Settings to load running Ollama models and save
                 your selection, switch to <strong className="text-[#1C1917]">Gemini</strong>, or
-                preview &amp; copy the auto-routed prompt below.
+                inspect &amp; copy the full constructed prompt below.
               </span>
               <div className="flex items-center gap-3 shrink-0">
                 {onOpenSettings && (
@@ -631,8 +677,8 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
               <span className="font-mono">ANTHROPIC_API_KEY</span> is set on the server). Open
               Settings to configure it, switch to{' '}
               <strong className="text-[#1C1917]">Gemini</strong> or{' '}
-              <strong className="text-[#1C1917]">Private LLM</strong>, or preview &amp; copy the
-              auto-routed prompt below.
+              <strong className="text-[#1C1917]">Private LLM</strong>, or inspect &amp; copy the
+              full constructed prompt below.
             </span>
             <div className="flex items-center gap-3 shrink-0">
               {onOpenSettings && (
@@ -725,16 +771,6 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
 
           <div className="flex flex-wrap items-center gap-3">
             <button
-              type="button"
-              disabled={previewLoading}
-              onClick={handlePreviewPrompts}
-              className="inline-flex items-center gap-2 rounded-md border border-[#D6CEBE] bg-[#FBF9F5] px-4 py-2.5 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8] disabled:opacity-60 transition-colors"
-            >
-              <Eye className="w-3.5 h-3.5 text-[#9A3412]" />
-              {previewLoading ? 'Routing Ledgers...' : 'Preview Q&A Prompt (Local & Public)'}
-            </button>
-
-            <button
               type="submit"
               disabled={loading}
               className="inline-flex items-center gap-2 rounded-md bg-[#9A3412] px-5 py-2.5 text-sm font-medium text-[#FBF9F5] hover:bg-[#7C2D12] disabled:opacity-60 transition-colors"
@@ -780,7 +816,7 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
         </div>
       )}
 
-      {promptPreview && activePreviewBundle && (
+      {question.trim() && (
         <section className="border border-[#D6CEBE] rounded-lg bg-[#FBF9F5] p-6 space-y-5">
           <div
             className={`flex flex-wrap items-center justify-between gap-4 ${
@@ -789,16 +825,19 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
           >
             <div className="space-y-1">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-[#9A3412]">
-                02. Constructed Q&amp;A Prompt &amp; Auto-Router Inspection
+                02. Constructed Q&amp;A Prompt &amp; Auto-Router
               </p>
               <h2 className="font-serif text-xl font-semibold text-[#1C1917]">
-                {promptPreview.routingSummary.targetMonthLabel} ·{' '}
-                {promptPreview.matchedDomains.join(', ')}
+                {promptPreview
+                  ? `${promptPreview.routingSummary.targetMonthLabel} · ${promptPreview.matchedDomains.join(', ')}`
+                  : promptSyncing
+                    ? 'Constructing Full Prompt...'
+                    : 'Auto-Routed Full Prompt'}
               </h2>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {promptSectionOpen && (
+              {promptSectionOpen && promptPreview && activePreviewBundle && (
                 <>
                   <div className="grid grid-cols-2 gap-1 p-1 bg-[#EBE5D8] rounded">
                     <button
@@ -868,67 +907,83 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
 
           {promptSectionOpen && (
             <>
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs bg-[#F3EFE6]/70 border border-[#E5DFD3] rounded-md p-3.5">
-                <div>
-                  <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
-                    Month Resolved
-                  </span>
-                  <span className="font-mono text-[#1C1917]">
-                    {promptPreview.routingSummary.targetMonthLabel}
-                  </span>
-                </div>
-                <div>
-                  <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
-                    Auto-Resolved Window(s)
-                  </span>
-                  <span className="font-mono text-[#1C1917]">
-                    {promptPreview.routingSummary.resolvedAdWindows.join(' ; ')}
-                  </span>
-                </div>
-                <div>
-                  <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
-                    Routed Ledger JSON(s)
-                  </span>
-                  <span className="font-mono text-[#1C1917]">
-                    {promptPreview.ledgerFilesRead.join(', ')}
-                  </span>
-                </div>
-                <div>
-                  <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
-                    Month Direct Matches
-                  </span>
-                  <span className="font-mono text-[#1C1917]">
-                    {promptPreview.routingSummary.monthMatchedCount} /{' '}
-                    {promptPreview.totalLedgerTriggers} total
-                  </span>
-                </div>
-              </div>
-
-              {promptPreview.routingSummary.monthCoverageNote && (
-                <div className="rounded border border-[#9A3412]/30 bg-[#9A3412]/5 px-3.5 py-2 text-xs text-[#9A3412]">
-                  {promptPreview.routingSummary.monthCoverageNote}
+              {promptNotice && !promptPreview && (
+                <div className="rounded border border-[#E5DFD3] bg-[#F3EFE6]/60 px-4 py-3 text-xs text-[#57534E]">
+                  {promptNotice}
                 </div>
               )}
 
-              <div className="space-y-3">
-                <div className="space-y-1">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-                    System Instruction ({previewTab === 'local' ? 'Local Private LLM' : 'Public LLM'})
-                  </span>
-                  <pre className="max-h-56 overflow-auto rounded border border-[#E5DFD3] bg-[#F3EFE6]/60 p-3 text-xs font-mono whitespace-pre-wrap text-[#1C1917]">
-                    {activePreviewBundle.systemInstruction}
-                  </pre>
-                </div>
+              {promptPreview && activePreviewBundle && (
+                <>
+                  <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs bg-[#F3EFE6]/70 border border-[#E5DFD3] rounded-md p-3.5">
+                    <div>
+                      <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
+                        Month Resolved
+                      </span>
+                      <span className="font-mono text-[#1C1917]">
+                        {promptPreview.routingSummary.targetMonthLabel}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
+                        Auto-Resolved Window(s)
+                      </span>
+                      <span className="font-mono text-[#1C1917]">
+                        {promptPreview.routingSummary.resolvedAdWindows.join(' ; ')}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
+                        Routed Ledger JSON(s)
+                      </span>
+                      <span className="font-mono text-[#1C1917]">
+                        {promptPreview.ledgerFilesRead.join(', ')}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
+                        Month Direct Matches
+                      </span>
+                      <span className="font-mono text-[#1C1917]">
+                        {promptPreview.routingSummary.monthMatchedCount} /{' '}
+                        {promptPreview.totalLedgerTriggers} total
+                      </span>
+                    </div>
+                  </div>
 
-                <div className="space-y-1">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-                    User Prompt &amp; Routed Compact Ledger JSON
-                  </span>
-                  <pre className="max-h-80 overflow-auto rounded border border-[#E5DFD3] bg-[#F3EFE6]/60 p-3 text-xs font-mono whitespace-pre-wrap text-[#1C1917]">
-                    {activePreviewBundle.userPrompt}
-                  </pre>
-                </div>
-              </div>
+                  {promptPreview.routingSummary.monthCoverageNote && (
+                    <div className="rounded border border-[#9A3412]/30 bg-[#9A3412]/5 px-3.5 py-2 text-xs text-[#9A3412]">
+                      {promptPreview.routingSummary.monthCoverageNote}
+                    </div>
+                  )}
+
+                  <div className="space-y-3">
+                    <div className="space-y-1">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                        System Instruction (
+                        {previewTab === 'local'
+                          ? 'Local Private LLM'
+                          : providerOverride === 'anthropic'
+                            ? 'Public LLM · Anthropic Claude'
+                            : 'Public LLM · Gemini'}
+                        )
+                      </span>
+                      <pre className="max-h-56 overflow-auto rounded border border-[#E5DFD3] bg-[#F3EFE6]/60 p-3 text-xs font-mono whitespace-pre-wrap text-[#1C1917]">
+                        {activePreviewBundle.systemInstruction}
+                      </pre>
+                    </div>
+
+                    <div className="space-y-1">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                        Full User Prompt &amp; Routed Compact Ledger JSON
+                      </span>
+                      <pre className="max-h-[460px] overflow-auto rounded border border-[#E5DFD3] bg-[#F3EFE6]/60 p-3 text-xs font-mono whitespace-pre-wrap text-[#1C1917]">
+                        {activePreviewBundle.userPrompt}
+                      </pre>
+                    </div>
+                  </div>
+                </>
+              )}
             </>
           )}
         </section>

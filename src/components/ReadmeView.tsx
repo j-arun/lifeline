@@ -763,16 +763,17 @@ export const ReadmeView: React.FC<ReadmeViewProps> = ({
               <strong className="text-[#1C1917]">Anthropic Claude</strong>.
             </li>
             <li>
-              <strong className="text-[#1C1917]">Preview &amp; Copy Q&amp;A Prompts:</strong> Click{' '}
-              <strong className="text-[#1C1917]">Preview Q&amp;A Prompt (Local &amp; Public)</strong>{' '}
-              before running to inspect the exact system instruction, routed ledger JSON, and
+              <strong className="text-[#1C1917]">Live Full Prompt &amp; Auto-Router:</strong> As
+              you type your question or switch reasoning engines, the{' '}
+              <strong className="text-[#1C1917]">Constructed Q&amp;A Prompt &amp; Auto-Router</strong>{' '}
+              panel updates automatically with the full system instruction, routed ledger JSON, and
               month-coverage summary for both local and public LLMs.
             </li>
             <li>
-              <strong className="text-[#1C1917]">Full-File Possibilities Breakdown:</strong> Click{' '}
-              <strong className="text-[#9A3412]">Resolve Timeline</strong> to inspect Verdict
-              Summary, <em>All Possibilities &amp; How Each Will Happen</em>, Cited PD &amp; Date
-              Windows, and Scenario Caveats.
+              <strong className="text-[#1C1917]">Verdict Summary, Options &amp; Events:</strong>{' '}
+              Click <strong className="text-[#9A3412]">Resolve Timeline</strong> to inspect the
+              Verdict Summary, likelihood-ranked options (summary on the left, timeline on the
+              right), and numbered breakthrough/event windows below.
             </li>
           </ol>
         </section>
