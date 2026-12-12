@@ -17,6 +17,191 @@ function validateHttpUrl(rawUrl: string): string {
   return parsed.toString();
 }
 
+function sanitizeAndRepairJson(rawCandidate: string): string {
+  // Pass 1: escape raw control characters inside strings & fix missing/trailing commas
+  let out = '';
+  let inString = false;
+  let escape = false;
+  let lastTokenEndedValue = false;
+
+  const peekNextNonWhitespace = (startIdx: number): string => {
+    for (let j = startIdx; j < rawCandidate.length; j++) {
+      const ch = rawCandidate[j];
+      if (!/\s/.test(ch)) return ch;
+    }
+    return '';
+  };
+
+  for (let i = 0; i < rawCandidate.length; i++) {
+    const ch = rawCandidate[i];
+
+    if (inString) {
+      if (escape) {
+        out += ch;
+        escape = false;
+        continue;
+      }
+      if (ch === '\\') {
+        out += ch;
+        escape = true;
+        continue;
+      }
+      if (ch === '"') {
+        const nextNonWs = peekNextNonWhitespace(i + 1);
+        const isStructuralFollow =
+          nextNonWs === '' ||
+          nextNonWs === ',' ||
+          nextNonWs === '}' ||
+          nextNonWs === ']' ||
+          nextNonWs === ':' ||
+          nextNonWs === '"' ||
+          nextNonWs === '{' ||
+          nextNonWs === '[';
+        if (!isStructuralFollow) {
+          out += '\\"';
+          continue;
+        }
+        out += ch;
+        inString = false;
+        lastTokenEndedValue = nextNonWs !== ':';
+        continue;
+      }
+      if (ch === '\n') {
+        out += '\\n';
+        continue;
+      }
+      if (ch === '\r') {
+        out += '\\r';
+        continue;
+      }
+      if (ch === '\t') {
+        out += '\\t';
+        continue;
+      }
+      if (ch.charCodeAt(0) < 0x20) {
+        out += ' ';
+        continue;
+      }
+      out += ch;
+      continue;
+    }
+
+    if (/\s/.test(ch)) {
+      out += ch;
+      continue;
+    }
+
+    if (ch === '}' || ch === ']') {
+      // Strip trailing comma if present before closing brace/bracket
+      out = out.replace(/,\s*$/, '');
+      out += ch;
+      lastTokenEndedValue = true;
+      continue;
+    }
+
+    if (ch === ',' || ch === ':') {
+      out += ch;
+      lastTokenEndedValue = false;
+      continue;
+    }
+
+    // Starting a new key or value
+    if (lastTokenEndedValue) {
+      out += ',';
+      lastTokenEndedValue = false;
+    }
+
+    if (ch === '"') {
+      out += ch;
+      inString = true;
+      continue;
+    }
+
+    if (ch === '{' || ch === '[') {
+      out += ch;
+      lastTokenEndedValue = false;
+      continue;
+    }
+
+    // Primitive literal (number, true, false, null)
+    const rest = rawCandidate.slice(i);
+    const primMatch = rest.match(/^(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/);
+    if (primMatch) {
+      out += primMatch[0];
+      i += primMatch[0].length - 1;
+      lastTokenEndedValue = true;
+      continue;
+    }
+
+    out += ch;
+  }
+
+  return out;
+}
+
+function recoverTruncatedJson(repaired: string): string | null {
+  // Trim trailing incomplete string/value back to last safe separator and close open braces/brackets
+  let trimmed = repaired.trimEnd();
+  if (!trimmed.startsWith('{')) return null;
+
+  // Walk to track bracket stack and position of last valid complete property/element boundary
+  const stack: string[] = [];
+  let inString = false;
+  let escape = false;
+  let lastSafeEnd = -1;
+
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (inString) {
+      if (escape) {
+        escape = false;
+      } else if (ch === '\\') {
+        escape = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{' || ch === '[') {
+      stack.push(ch);
+    } else if (ch === '}' || ch === ']') {
+      stack.pop();
+      lastSafeEnd = i + 1;
+    } else if (ch === ',') {
+      lastSafeEnd = i;
+    }
+  }
+
+  if (lastSafeEnd <= 0) return null;
+
+  let prefix = trimmed.slice(0, lastSafeEnd).replace(/,\s*$/, '');
+  // Recompute open brackets on clean prefix
+  const openStack: string[] = [];
+  inString = false;
+  escape = false;
+  for (let i = 0; i < prefix.length; i++) {
+    const ch = prefix[i];
+    if (inString) {
+      if (escape) escape = false;
+      else if (ch === '\\') escape = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '{') openStack.push('}');
+    else if (ch === '[') openStack.push(']');
+    else if (ch === '}' || ch === ']') openStack.pop();
+  }
+
+  while (openStack.length > 0) {
+    prefix += openStack.pop();
+  }
+  return prefix;
+}
+
 export function extractJsonObject<T>(rawText: string): T {
   const trimmed = rawText.trim();
   const fenceStripped = trimmed
@@ -29,11 +214,35 @@ export function extractJsonObject<T>(rawText: string): T {
   } catch {
     const firstBrace = fenceStripped.indexOf('{');
     const lastBrace = fenceStripped.lastIndexOf('}');
-    if (firstBrace >= 0 && lastBrace > firstBrace) {
-      const candidate = fenceStripped.slice(firstBrace, lastBrace + 1);
-      return JSON.parse(candidate) as T;
+    if (firstBrace < 0) {
+      throw new Error('LLM response did not contain a valid JSON object.');
     }
-    throw new Error('LLM response did not contain a valid JSON object.');
+
+    const slice =
+      lastBrace > firstBrace
+        ? fenceStripped.slice(firstBrace, lastBrace + 1)
+        : fenceStripped.slice(firstBrace);
+
+    try {
+      return JSON.parse(slice) as T;
+    } catch {
+      const repaired = sanitizeAndRepairJson(slice);
+      try {
+        return JSON.parse(repaired) as T;
+      } catch {
+        const truncatedRecovered = recoverTruncatedJson(
+          sanitizeAndRepairJson(fenceStripped.slice(firstBrace))
+        );
+        if (truncatedRecovered) {
+          try {
+            return JSON.parse(truncatedRecovered) as T;
+          } catch {
+            // fall through to clear error
+          }
+        }
+        throw new Error('LLM response did not contain a valid JSON object.');
+      }
+    }
   }
 }
 

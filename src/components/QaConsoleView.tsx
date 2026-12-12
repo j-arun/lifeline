@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Calendar,
   Check,
   ChevronDown,
   ChevronUp,
@@ -28,6 +27,7 @@ interface QaConsoleViewProps {
 interface RoutingSummary {
   autoRoutedDasha: boolean;
   autoRoutedDomain: boolean;
+  domainMode?: 'auto' | 'single' | 'hybrid';
   targetMonthLabel: string;
   yearMonthKeys: string[];
   isForwardLooking: boolean;
@@ -203,7 +203,22 @@ const PRESET_QUESTIONS = [
   'How is August 2026 looking for career growth, role changes, or work pressure?',
   'Will marriage, romance, or a committed relationship happen in 2027?',
   'What property, relocation, or legal risk windows show up in 2026 or 2027?',
+  'How do my career and finances interact during late 2026 and 2027?',
 ];
+
+const HYBRID_PRESETS: Array<{ label: string; domains: DomainId[] }> = [
+  { label: 'Career + Finance', domains: ['career', 'finance'] },
+  { label: 'Finance + Health', domains: ['finance', 'health'] },
+  { label: 'Career + Finance + Health', domains: ['career', 'finance', 'health'] },
+  { label: 'Relationships + Career + Finance', domains: ['relationships', 'career', 'finance'] },
+  { label: 'All 7 Domains', domains: LIFELINE_DOMAINS.map((d) => d.id) },
+];
+
+function sameDomainSet(a: DomainId[], b: DomainId[]): boolean {
+  if (a.length !== b.length) return false;
+  const setA = new Set(a);
+  return b.every((item) => setA.has(item));
+}
 
 export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
   bundle,
@@ -212,9 +227,16 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
   initialWindow,
   onOpenSettings,
 }) => {
-  const [targetMonth, setTargetMonth] = useState('');
-  const [domainFilter, setDomainFilter] = useState<'auto' | DomainId>(
-    initialWindow.domainId || 'auto'
+  const [domainMode, setDomainMode] = useState<'auto' | 'single' | 'hybrid'>(
+    initialWindow.domainId ? 'single' : 'auto'
+  );
+  const [singleDomain, setSingleDomain] = useState<DomainId>(
+    initialWindow.domainId || 'career'
+  );
+  const [hybridDomains, setHybridDomains] = useState<DomainId[]>(
+    initialWindow.domainId && initialWindow.domainId !== 'career'
+      ? [initialWindow.domainId, 'finance']
+      : ['career', 'finance']
   );
   const [providerOverride, setProviderOverride] = useState<'private' | 'gemini' | 'anthropic'>(
     settings.qaProvider === 'gemini'
@@ -261,6 +283,23 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
     return () => window.clearInterval(timer);
   }, [loading]);
 
+  const hybridKey = hybridDomains.join(',');
+
+  function toggleHybridDomain(domainId: DomainId) {
+    setHybridDomains((prev) => {
+      if (prev.includes(domainId)) {
+        return prev.length > 1 ? prev.filter((d) => d !== domainId) : prev;
+      }
+      return [...prev, domainId];
+    });
+  }
+
+  function formatDomainSelectionLabel(): string {
+    if (domainMode === 'auto') return 'Auto-Route Domain';
+    if (domainMode === 'single') return `${singleDomain}.json`;
+    return `Hybrid: ${hybridDomains.map((d) => `${d}.json`).join(' + ')}`;
+  }
+
   useEffect(() => {
     const trimmed = question.trim();
     if (!trimmed) {
@@ -269,6 +308,13 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
       setPromptSyncing(false);
       return;
     }
+
+    const activeDomainFilters =
+      domainMode === 'single'
+        ? [singleDomain]
+        : domainMode === 'hybrid'
+          ? hybridDomains
+          : undefined;
 
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
@@ -284,9 +330,9 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
               modelProfile: activeProfile,
               mdLord: pinDashaManually ? mdLord : 'auto',
               adLord: pinDashaManually ? adLord : 'auto',
-              targetMonth: targetMonth.trim() || undefined,
               providerOverride,
-              domainFilter,
+              domainFilter: domainMode === 'auto' ? 'auto' : undefined,
+              domainFilters: activeDomainFilters,
               question,
               previewOnly: true,
             }),
@@ -325,9 +371,10 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
     pinDashaManually,
     mdLord,
     adLord,
-    targetMonth,
     providerOverride,
-    domainFilter,
+    domainMode,
+    singleDomain,
+    hybridKey,
     question,
   ]);
 
@@ -336,13 +383,19 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
     bundle.dashaMasterTree.mahadashas[0];
 
   function buildRequestPayload(previewOnly = false) {
+    const activeDomainFilters =
+      domainMode === 'single'
+        ? [singleDomain]
+        : domainMode === 'hybrid'
+          ? hybridDomains
+          : undefined;
     return {
       modelProfile: activeProfile,
       mdLord: pinDashaManually ? mdLord : 'auto',
       adLord: pinDashaManually ? adLord : 'auto',
-      targetMonth: targetMonth.trim() || undefined,
       providerOverride,
-      domainFilter,
+      domainFilter: domainMode === 'auto' ? 'auto' : undefined,
+      domainFilters: activeDomainFilters,
       question,
       previewOnly,
     };
@@ -432,8 +485,7 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
                   : providerOverride === 'anthropic'
                     ? 'Anthropic Claude'
                     : 'Gemini'}{' '}
-                · {domainFilter === 'auto' ? 'Auto-Route Domain' : `${domainFilter}.json`} ·{' '}
-                {question}
+                · {formatDomainSelectionLabel()} · {question}
               </p>
             )}
           </div>
@@ -460,59 +512,144 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
 
         {querySectionOpen && (
           <form onSubmit={handleAsk} className="space-y-5">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="space-y-1.5">
-            <label className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-              <span className="inline-flex items-center gap-1.5">
-                <Calendar className="w-3.5 h-3.5 text-[#9A3412]" />
-                Target Month (Optional)
-              </span>
-              {targetMonth && (
-                <button
-                  type="button"
-                  onClick={() => setTargetMonth('')}
-                  className="text-[10px] font-medium normal-case text-[#9A3412] hover:underline"
-                >
-                  Clear (Auto-Detect)
-                </button>
-              )}
-            </label>
-            <input
-              type="month"
-              value={targetMonth}
-              onChange={(e) => setTargetMonth(e.target.value)}
-              className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-2 text-xs font-medium text-[#1C1917]"
-            />
-            <p className="text-[11px] text-[#57534E]">
-              Leave blank to auto-detect the month or year written inside your question.
-            </p>
-          </div>
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              <div className="lg:col-span-7 space-y-2.5">
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                  Target Domain Ledger(s) &amp; Hybrid Mode
+                </label>
 
-          <div className="space-y-1.5">
-            <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-              Target Domain Ledger File
-            </label>
-            <select
-              value={domainFilter}
-              onChange={(e) => setDomainFilter(e.target.value as 'auto' | DomainId)}
-              className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-2 text-xs font-medium text-[#1C1917]"
-            >
-              <option value="auto">Auto-Route From Question</option>
-              {LIFELINE_DOMAINS.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.id}.json ({d.shortLabel})
-                </option>
-              ))}
-            </select>
-            <p className="text-[11px] text-[#57534E]">
-              Automatically picks domain JSON(s) or scans all 7 for general month summaries.
-            </p>
-          </div>
+                <div className="grid grid-cols-3 gap-1 p-1 bg-[#EBE5D8] rounded">
+                  <button
+                    type="button"
+                    onClick={() => setDomainMode('auto')}
+                    className={`px-2 py-1.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                      domainMode === 'auto'
+                        ? 'bg-[#FBF9F5] text-[#1C1917] shadow-xs'
+                        : 'text-[#57534E] hover:text-[#1C1917]'
+                    }`}
+                  >
+                    Auto-Route
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDomainMode('single')}
+                    className={`px-2 py-1.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                      domainMode === 'single'
+                        ? 'bg-[#FBF9F5] text-[#1C1917] shadow-xs'
+                        : 'text-[#57534E] hover:text-[#1C1917]'
+                    }`}
+                  >
+                    Single Domain
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDomainMode('hybrid')}
+                    className={`px-2 py-1.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                      domainMode === 'hybrid'
+                        ? 'bg-[#FBF9F5] text-[#1C1917] shadow-xs'
+                        : 'text-[#57534E] hover:text-[#1C1917]'
+                    }`}
+                  >
+                    Hybrid (Combine)
+                  </button>
+                </div>
 
-          <div className="space-y-1.5">
-            <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-              Downstream Q&amp;A Engine
-            </label>
+                {domainMode === 'auto' && (
+                  <p className="text-[11px] text-[#57534E] leading-relaxed">
+                    Automatically detects matching domain JSON(s) and month/year timeframe directly
+                    from your question text.
+                  </p>
+                )}
+
+                {domainMode === 'single' && (
+                  <div className="space-y-1.5">
+                    <select
+                      value={singleDomain}
+                      onChange={(e) => setSingleDomain(e.target.value as DomainId)}
+                      className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-2 text-xs font-medium text-[#1C1917]"
+                    >
+                      {LIFELINE_DOMAINS.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.id}.json ({d.shortLabel})
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[11px] text-[#57534E]">
+                      Focuses reasoning strictly on <span className="font-mono">{singleDomain}.json</span>{' '}
+                      while still auto-detecting timeframe from your question.
+                    </p>
+                  </div>
+                )}
+
+                {domainMode === 'hybrid' && (
+                  <div className="rounded border border-[#E5DFD3] bg-[#FBF9F5] p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-[#57534E] mr-1">
+                        Quick Combos:
+                      </span>
+                      {HYBRID_PRESETS.map((preset) => {
+                        const isActive = sameDomainSet(hybridDomains, preset.domains);
+                        return (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            onClick={() => setHybridDomains(preset.domains)}
+                            className={`rounded border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                              isActive
+                                ? 'border-[#9A3412] bg-[#9A3412] text-[#FBF9F5]'
+                                : 'border-[#D6CEBE] bg-[#F3EFE6]/70 text-[#1C1917] hover:bg-[#EBE5D8]'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5 pt-1 border-t border-[#E5DFD3]">
+                      {LIFELINE_DOMAINS.map((d) => {
+                        const checked = hybridDomains.includes(d.id);
+                        return (
+                          <button
+                            key={d.id}
+                            type="button"
+                            aria-pressed={checked}
+                            onClick={() => toggleHybridDomain(d.id)}
+                            className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                              checked
+                                ? 'border-[#9A3412]/70 bg-[#9A3412]/10 text-[#9A3412]'
+                                : 'border-[#D6CEBE] bg-[#FBF9F5] text-[#57534E] hover:text-[#1C1917]'
+                            }`}
+                          >
+                            <span
+                              className={`inline-flex h-3 w-3 items-center justify-center rounded-[2px] border text-[9px] ${
+                                checked
+                                  ? 'border-[#9A3412] bg-[#9A3412] text-[#FBF9F5]'
+                                  : 'border-[#D6CEBE] bg-white'
+                              }`}
+                            >
+                              {checked ? '✓' : ''}
+                            </span>
+                            {d.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <p className="text-[11px] text-[#57534E] font-mono">
+                      Combining ({hybridDomains.length}):{' '}
+                      <span className="text-[#1C1917]">
+                        {hybridDomains.map((d) => `${d}.json`).join(' + ')}
+                      </span>
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              <div className="lg:col-span-5 space-y-2.5">
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                  Downstream Q&amp;A Engine
+                </label>
             <div className="grid grid-cols-3 gap-1 p-1 bg-[#EBE5D8] rounded">
               <button
                 type="button"
@@ -757,16 +894,12 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
                   ? 'Anthropic Claude'
                   : 'Gemini'}
             </strong>{' '}
-            · Routing:{' '}
+            · Ledgers:{' '}
+            <span className="font-mono text-[#1C1917]">{formatDomainSelectionLabel()}</span> ·{' '}
+            Dasha:{' '}
             <span className="font-mono text-[#1C1917]">
               {pinDashaManually ? `Pinned ${mdLord} > ${adLord}` : 'Auto-Route'}
             </span>
-            {targetMonth ? (
-              <>
-                {' '}
-                · Month: <span className="font-mono text-[#9A3412]">{targetMonth}</span>
-              </>
-            ) : null}
           </span>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -1077,10 +1210,12 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
                 <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
                   {result.routingSummary.autoRoutedDomain
                     ? 'Auto-Routed Domain(s)'
-                    : 'Selected Domain'}
+                    : result.matchedDomains.length > 1
+                      ? 'Hybrid Combined Domains'
+                      : 'Selected Domain'}
                 </span>
                 <span className="font-mono text-[#1C1917]">
-                  {result.matchedDomains.join(', ')}
+                  {result.matchedDomains.join(' + ')}
                 </span>
               </div>
             </div>

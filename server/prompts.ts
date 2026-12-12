@@ -1051,6 +1051,7 @@ export function buildRuntimeQaPrompt(params: {
   } = params;
 
   const domainIds = Array.from(new Set(domainLedgers.map((l) => l.domainId)));
+  const isHybridMultiDomain = domainIds.length > 1;
   const fileNames = domainLedgers.map((l) => `${l.mdLord}>${l.adLord}/${l.fileName}`);
   const uniqueWindows = Array.from(
     new Set(domainLedgers.map((l) => `${l.mdLord} MD > ${l.adLord} AD (${l.adSpan})`))
@@ -1068,7 +1069,7 @@ export function buildRuntimeQaPrompt(params: {
     `2. STRICT LIKELIHOOD ORDERING (HIGH FIRST, THEN MODERATE, THEN LOW): Sort "possibilitiesAndHow" strictly by likelihood descending: put ALL "High" likelihood options first, followed by "Moderate" likelihood options, followed by "Low" or "Conditional / Caution" options. Label them sequentially ("First Option", "Second Option", "Third Option", ...).`,
     `3. NO ASTROLOGY JARGON IN VERDICT SUMMARY OR POSSIBILITIES (CRITICAL): Inside "verdictSummary" and every field of "possibilitiesAndHow" ("possibility", "howItWillHappen", "keyWindows", "timelineMilestones"), DO NOT mention planet names (Sun, Moon, Mars, Mercury, Jupiter, Venus, Saturn, Rahu, Ketu), zodiac signs (Aries, Taurus, Gemini, Cancer, Leo, Virgo, Libra, Scorpio, Sagittarius, Capricorn, Aquarius, Pisces), houses (L1-L12, 10th house), nakshatras, Tara Bala, Chandra Bala, GATE/PAR codes, corridor IDs, or MD/AD/PD lord names. Write strictly in clean, practical, real-world human English focusing ONLY on what happens, how it unfolds in daily life, and exact calendar dates ("2026-08-14..2026-08-21").`,
     `4. CHRONOLOGICAL TIMELINE MILESTONES PER OPTION: For each option, populate "keyWindows" (exact date windows only, no planet names) and "timelineMilestones" (chronological array of { dateWindow, phaseNote }) using real-world phase descriptions.`,
-    `5. NUMBERED BREAKTHROUGHS & EVENTS AT THE END: Put ALL dated trigger evidence inside "recommendedWindows" in chronological order, numbered 1..N ("eventNumber"), with accurate "polarity" ("Breakthrough" | "Supportive" | "Mixed" | "Caution" | "Friction"), exact "dateWindow", plain-English "meaning", and source "trigger"/"corridorId"/"pdLabel" metadata.`,
+    `5. NUMBERED BREAKTHROUGHS & KEY EVENTS AT THE END: Put the 12–25 most decisive breakthrough, turning-point, and caution windows inside "recommendedWindows" in chronological order (keep each "meaning" to 1–2 crisp sentences so JSON remains compact and never truncates), numbered 1..N ("eventNumber"), with accurate "polarity" ("Breakthrough" | "Supportive" | "Mixed" | "Caution" | "Friction"), exact "dateWindow", plain-English "meaning", and source "trigger"/"corridorId"/"pdLabel" metadata.`,
     `6. MONTH-FIRST RESOLUTION:${
       monthWindow
         ? ` The user asked about ${monthWindow.label}. First evaluate triggers overlapping ${monthWindow.label}${
@@ -1081,7 +1082,14 @@ export function buildRuntimeQaPrompt(params: {
     `7. SINGLE-SOURCE GROUNDING: Cite ONLY exact dateWindow, pdLord, corridorId, polarity, and primaryTrigger values present in the JSON triggers below. Never invent dates or events outside the JSON.`,
     `8. HONEST INFEASIBILITY CHECK: If the full JSON ledger does not contain supporting triggers for the user's goal in the requested month/window, set supportedInAd=false, state clearly in plain English why that window does not support it, and articulate the realistic alternatives the file actually supports.`,
     `9. SCENARIO CLARITY: Map matching scenarioId values (e.g. S1.1 vs S1.2 or S3.1 vs S3.2) without assuming personal marital/employment status unless stated.`,
-    `10. STRICT JSON OUTPUT ONLY: Output ONE raw valid JSON object matching the schema. No markdown fences, no commentary outside JSON.`,
+    ...(isHybridMultiDomain
+      ? [
+          `10. HYBRID MULTI-DOMAIN CORRELATION (${domainIds.join(' + ').toUpperCase()}): Multiple domain ledger files are combined chronologically below. Actively compare and correlate overlapping date windows across ${domainIds.join(', ')} — explain how momentum or friction in one domain enables, offsets, or pressures the others (e.g., job offer timing vs. income cashflow, or workload vs. health recovery), and surface converged multi-domain dates clearly in both Verdict Summary and Options.`,
+          `11. STRICT JSON OUTPUT ONLY: Output ONE raw valid JSON object matching the schema. No markdown fences, no commentary outside JSON.`,
+        ]
+      : [
+          `10. STRICT JSON OUTPUT ONLY: Output ONE raw valid JSON object matching the schema. No markdown fences, no commentary outside JSON.`,
+        ]),
   ].join('\n');
 
   const matchingScenarios = (adCache?.domains || [])
@@ -1198,7 +1206,8 @@ export function buildRuntimeQaPrompt(params: {
     `### USER QUESTION`,
     `"${question}"`,
     ``,
-    `### AUTO-ROUTED CONTEXT (PROFILE: ${profileCode} | CACHE: ${modelProfileLabel} | ENGINE MODE: ${targetMode.toUpperCase()} | FULL-FILE ANALYSIS)`,
+    `### AUTO-ROUTED CONTEXT (PROFILE: ${profileCode} | CACHE: ${modelProfileLabel} | ENGINE MODE: ${targetMode.toUpperCase()} | ${isHybridMultiDomain ? `HYBRID ${domainIds.length}-DOMAIN CORRELATION` : 'FULL-FILE ANALYSIS'})`,
+    `${isHybridMultiDomain ? 'Hybrid Combined Domains' : 'Target Domain'}: ${domainIds.join(' + ')}`,
     `Routed Ledger File(s): ${fileNames.join(', ')}`,
     `Resolved Dasha Window(s): ${uniqueWindows.join(' ; ')}`,
     `Requested Month / Timeframe: ${monthWindow ? `${monthWindow.label} (${monthMatchedCount} direct trigger match(es))` : 'Open across full loaded ledger(s)'}`,

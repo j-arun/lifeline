@@ -1833,11 +1833,33 @@ async function startServer() {
           : undefined;
       const monthWindow = parseTargetMonthWindow(question, explicitMonth);
 
+      const requestedDomainFilters: DomainId[] = Array.isArray(body.domainFilters)
+        ? Array.from(
+            new Set(
+              body.domainFilters
+                .map((d: unknown) => String(d || '').trim() as DomainId)
+                .filter((d: DomainId) => VALID_DOMAIN_IDS.has(d))
+            )
+          )
+        : [];
       const domainFilter = String(body.domainFilter || 'auto');
-      const targetDomains: DomainId[] =
-        domainFilter !== 'auto' && VALID_DOMAIN_IDS.has(domainFilter as DomainId)
-          ? [domainFilter as DomainId]
-          : inferRelevantDomains(question);
+      const parsedSingleOrCsv: DomainId[] =
+        domainFilter !== 'auto'
+          ? Array.from(
+              new Set(
+                domainFilter
+                  .split(',')
+                  .map((d) => d.trim() as DomainId)
+                  .filter((d) => VALID_DOMAIN_IDS.has(d))
+              )
+            )
+          : [];
+      const explicitDomains =
+        requestedDomainFilters.length > 0 ? requestedDomainFilters : parsedSingleOrCsv;
+      const isAutoDomain = explicitDomains.length === 0;
+      const targetDomains: DomainId[] = isAutoDomain
+        ? inferRelevantDomains(question)
+        : explicitDomains;
 
       const requestedMd = String(body.mdLord || 'auto').trim();
       const requestedAd = String(body.adLord || 'auto').trim();
@@ -1978,7 +2000,21 @@ async function startServer() {
           : settings.qaProvider;
       const targetMode: 'local' | 'public' = providerOverride === 'private' ? 'local' : 'public';
 
-      const allTriggers = loadedLedgers.flatMap((l) => l.triggers);
+      const extractStartDate = (dateWindow: string): string => {
+        const match = String(dateWindow || '').match(/\d{4}-\d{2}-\d{2}/);
+        return match ? match[0] : '9999-99-99';
+      };
+
+      const rawAllTriggers = loadedLedgers.flatMap((l) => l.triggers);
+      const allTriggers =
+        loadedLedgers.length > 1
+          ? [...rawAllTriggers].sort(
+              (a, b) =>
+                extractStartDate(a.dateWindow).localeCompare(extractStartDate(b.dateWindow)) ||
+                a.pdIndex - b.pdIndex ||
+                a.domainId.localeCompare(b.domainId)
+            )
+          : rawAllTriggers;
       const totalInFiles = allTriggers.length;
       const fullFileLimit = Math.max(totalInFiles, 1);
       const { selected: triggersToScan, monthMatchedCount, monthCoverageNote } =
@@ -1992,9 +2028,15 @@ async function startServer() {
       const resolvedAdWindows = Array.from(
         new Set(loadedLedgers.map((l) => `${l.mdLord} > ${l.adLord} (${l.adSpan})`))
       );
+      const domainMode: 'auto' | 'single' | 'hybrid' = isAutoDomain
+        ? 'auto'
+        : targetDomains.length > 1
+          ? 'hybrid'
+          : 'single';
       const routingSummary = {
         autoRoutedDasha: !hasPinnedAd,
-        autoRoutedDomain: domainFilter === 'auto',
+        autoRoutedDomain: isAutoDomain,
+        domainMode,
         targetMonthLabel: monthWindow ? monthWindow.label : 'All Generated Windows',
         yearMonthKeys: monthWindow ? monthWindow.yearMonthKeys : [],
         isForwardLooking: monthWindow ? monthWindow.isForwardLooking : false,
@@ -2088,7 +2130,7 @@ async function startServer() {
         userPrompt: built.userPrompt,
       });
 
-      const rawAnswer = extractJsonObject<{
+      type RawQaAnswerShape = {
         verdictSummary?: string;
         supportedInAd?: boolean;
         matchedDomainIds?: string[];
@@ -2117,7 +2159,25 @@ async function startServer() {
           meaning?: string;
         }>;
         caveatsAndScenarios?: string;
-      }>(qaResult.text);
+      };
+
+      let rawAnswer: RawQaAnswerShape;
+      let parseRecoveredNote: string | null = null;
+      try {
+        rawAnswer = extractJsonObject<RawQaAnswerShape>(qaResult.text);
+      } catch (parseErr) {
+        parseRecoveredNote =
+          parseErr instanceof Error ? parseErr.message : 'Non-JSON model response';
+        rawAnswer = {
+          verdictSummary: qaResult.text.trim(),
+          supportedInAd: true,
+          matchedDomainIds: Array.from(new Set(loadedLedgers.map((l) => l.domainId))),
+          matchedScenarioIds: [],
+          possibilitiesAndHow: [],
+          recommendedWindows: [],
+          caveatsAndScenarios: `Note: Raw model response preserved automatically (${parseRecoveredNote}) so no output was lost.`,
+        };
+      }
 
       const ordinalLabel = (index: number): string => {
         const names = [

@@ -742,18 +742,23 @@ export const ReadmeView: React.FC<ReadmeViewProps> = ({
 
           <ol className="list-decimal pl-5 space-y-2.5 text-xs text-[#57534E] leading-relaxed">
             <li>
-              <strong className="text-[#1C1917]">Ask by Month &amp; Question Only:</strong> Enter a
-              plain-language question with a month or year (e.g.,{' '}
-              <em>&quot;I resigned in June 2026. When will I get a new job back?&quot;</em>) or pick
-              a month in <strong className="text-[#1C1917]">Target Month (Optional)</strong>. You do
-              not need to manually select MD, AD, or PD unless you expand the optional override.
+              <strong className="text-[#1C1917]">Ask by Question &amp; Timeframe Only:</strong> Enter
+              a plain-language question mentioning a month or year (e.g.,{' '}
+              <em>&quot;I resigned in June 2026. When will I get a new job back?&quot;</em>). The
+              month/year is detected straight from your question, and you do not need to manually
+              select MD, AD, or PD unless you expand the optional override.
             </li>
             <li>
-              <strong className="text-[#1C1917]">Auto-Routing Across Gemini Ledgers:</strong> Keep{' '}
-              <strong className="text-[#1C1917]">Target Domain Ledger File</strong> on{' '}
-              <em>Auto-Route From Question</em> (or pin one specific file like{' '}
-              <span className="font-mono">career.json</span>). The router loads the full saved
-              Gemini ledger file(s) matching your question and timeframe.
+              <strong className="text-[#1C1917]">
+                Auto-Route, Single Domain, or Hybrid Multi-Domain Ledgers:
+              </strong>{' '}
+              Choose <strong className="text-[#1C1917]">Auto-Route</strong> to pick domain files
+              automatically, <strong className="text-[#1C1917]">Single Domain</strong> for one
+              focused ledger (such as <span className="font-mono">career.json</span>), or{' '}
+              <strong className="text-[#1C1917]">Hybrid (Combine)</strong> to merge and correlate
+              multiple domains together (for example, <em>Career + Finance</em>,{' '}
+              <em>Finance + Health</em>, or <em>Relationships + Career + Finance</em>) in
+              chronological order.
             </li>
             <li>
               <strong className="text-[#1C1917]">Select Any of the 3 Reasoning Engines:</strong>{' '}
