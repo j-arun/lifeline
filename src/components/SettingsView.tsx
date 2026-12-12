@@ -179,12 +179,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onSaved })
     <div className="mx-auto max-w-[960px] px-6 py-10 space-y-8">
       <div className="space-y-2 border-b border-[#E5DFD3] pb-5">
         <p className="text-xs font-medium tracking-widest uppercase text-[#57534E]">
-          Server Endpoints &amp; Dual-Profile Configuration
+          Server Endpoints &amp; LLM Engine Configuration
         </p>
         <h1 className="font-serif text-3xl font-semibold text-[#1C1917]">App Settings</h1>
         <p className="text-sm text-[#57534E]">
-          Configure external Natal &amp; Transit REST templates, chunk window cap, Dual-Profile
-          models (Gemini &amp; Anthropic), and Downstream Q&amp;A Private LLM (Ollama) routing.
+          Configure external Natal &amp; Transit REST templates, chunk window cap, Gemini artifact
+          builder, Anthropic Claude Q&amp;A engine, and Private LLM (Ollama) routing.
         </p>
       </div>
 
@@ -248,16 +248,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onSaved })
           </div>
         </section>
 
-        {/* 02. Dual-Profile Models */}
+        {/* 02. Cloud LLM Models */}
         <section className="border border-[#E5DFD3] rounded-lg bg-[#FBF9F5] p-6 space-y-6">
           <h2 className="font-serif text-lg font-semibold text-[#1C1917]">
-            02. Dual Cache Profiles (Gemini vs. Anthropic)
+            02. Cloud LLM Models (Gemini Pipeline &amp; Anthropic Claude Q&amp;A)
           </h2>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="border border-[#E5DFD3] rounded-md p-4 space-y-3 bg-[#F3EFE6]/40">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-[#9A3412]">
-                Gemini Cache Profile
+                Gemini (Artifact Builder &amp; Q&amp;A)
               </h3>
               <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-[#57534E]">Gemini Model Alias</label>
@@ -271,15 +271,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onSaved })
                 </select>
               </div>
               <p className="text-xs text-[#57534E] leading-relaxed">
-                Runs server-side via the <span className="font-mono">@google/genai</span> SDK using the
-                workspace environment credentials.
+                Builds all unified MD, AD, and 7-Domain PD artifacts and can also run final Q&amp;A
+                reasoning via the <span className="font-mono">@google/genai</span> SDK.
               </p>
             </div>
 
             <div className="border border-[#E5DFD3] rounded-md p-4 space-y-3 bg-[#F3EFE6]/40">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-[#1E3A8A]">
-                Anthropic Cache Profile
+                Anthropic Claude (Q&amp;A Prediction Engine Only)
               </h3>
+              <p className="text-xs text-[#57534E] leading-relaxed">
+                Used only for final Q&amp;A reasoning over Gemini-built ledgers (does not create
+                separate pipeline caches).
+              </p>
               <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-[#57534E]">Anthropic Model</label>
                 <input
@@ -345,7 +349,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onSaved })
               [
                 ['private', 'Private LLM / Ollama (Default)'],
                 ['gemini', 'Public: Gemini'],
-                ['anthropic', 'Public: Anthropic'],
+                ['anthropic', 'Public: Anthropic Claude'],
               ] as const
             ).map(([id, label]) => (
               <button

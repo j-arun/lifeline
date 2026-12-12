@@ -90,8 +90,9 @@ function validateHttpUrl(rawUrl: string): URL {
   return parsed;
 }
 
-function validateModelProfile(val: unknown): ModelProfileId {
-  return val === 'anthropic' ? 'anthropic' : 'gemini';
+function validateModelProfile(_val: unknown): ModelProfileId {
+  // Single unified artifact cache profile: all MD, AD, and PD ledgers are created & stored under Gemini
+  return 'gemini';
 }
 
 function validateAgeBracket(ageFromRaw: unknown, ageToRaw: unknown) {

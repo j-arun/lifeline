@@ -221,35 +221,47 @@ export interface SavedProfileRecord {
   totalVargas: number;
 }
 
-function summarizeModelCaches(profileDir: string, modelProfile: ModelProfileId) {
-  const dir = resolveSafeFile(profileDir, `caches/${modelProfile}`);
-  if (!fs.existsSync(dir)) {
-    return { mdCount: 0, adCount: 0, ledgerCount: 0 };
-  }
-  const files = fs.readdirSync(dir);
-  let mdCount = 0;
-  let adCount = 0;
-  let ledgerCount = 0;
-  for (const f of files) {
-    if (f.startsWith('md_') && f.endsWith('.json')) mdCount++;
-    else if (f.startsWith('ad_') && f.endsWith('.json')) adCount++;
-  }
-  const ledgersRoot = resolveSafeFile(dir, 'ledgers');
-  if (fs.existsSync(ledgersRoot)) {
-    const adDirs = fs.readdirSync(ledgersRoot, { withFileTypes: true });
-    for (const adDir of adDirs) {
-      if (!adDir.isDirectory()) continue;
-      const dFiles = fs.readdirSync(resolveSafeFile(ledgersRoot, adDir.name));
-      ledgerCount += dFiles.filter((df) => df.endsWith('.json')).length;
+function summarizeUnifiedCaches(profileDir: string) {
+  const mdFiles = new Set<string>();
+  const adFiles = new Set<string>();
+  const ledgerFiles = new Set<string>();
+
+  for (const modelProfile of ['gemini', 'anthropic'] as const) {
+    const dir = resolveSafeFile(profileDir, `caches/${modelProfile}`);
+    if (!fs.existsSync(dir)) continue;
+
+    for (const f of fs.readdirSync(dir)) {
+      if (f.startsWith('md_') && f.endsWith('.json')) mdFiles.add(f);
+      else if (f.startsWith('ad_') && f.endsWith('.json')) adFiles.add(f);
+    }
+
+    const ledgersRoot = resolveSafeFile(dir, 'ledgers');
+    if (fs.existsSync(ledgersRoot)) {
+      const adDirs = fs.readdirSync(ledgersRoot, { withFileTypes: true });
+      for (const adDir of adDirs) {
+        if (!adDir.isDirectory()) continue;
+        const dFiles = fs.readdirSync(resolveSafeFile(ledgersRoot, adDir.name));
+        for (const df of dFiles) {
+          if (df.endsWith('.json')) {
+            ledgerFiles.add(`${adDir.name}/${df}`);
+          }
+        }
+      }
     }
   }
-  return { mdCount, adCount, ledgerCount };
+
+  return {
+    mdCount: mdFiles.size,
+    adCount: adFiles.size,
+    ledgerCount: ledgerFiles.size,
+  };
 }
 
 function buildCachedSummary(profileDir: string): ProfileSummary['cachedSummary'] {
+  const unified = summarizeUnifiedCaches(profileDir);
   return {
-    gemini: summarizeModelCaches(profileDir, 'gemini'),
-    anthropic: summarizeModelCaches(profileDir, 'anthropic'),
+    gemini: unified,
+    anthropic: unified,
   };
 }
 
@@ -611,14 +623,18 @@ export function saveMdCache(personId: string, artifact: MdCacheArtifact): MdCach
 
 export function readMdCache(
   personId: string,
-  modelProfile: ModelProfileId,
+  _modelProfile: ModelProfileId,
   mdLord: string
 ): MdCacheArtifact | null {
-  const dir = getCacheDir(personId, modelProfile);
   const key = validateSafeKey(mdLord.toLowerCase(), 'mdLord');
-  const target = resolveSafeFile(dir, `md_${key}.json`);
-  if (!fs.existsSync(target)) return null;
-  return JSON.parse(fs.readFileSync(target, 'utf8')) as MdCacheArtifact;
+  for (const prof of ['gemini', 'anthropic'] as const) {
+    const dir = getCacheDir(personId, prof);
+    const target = resolveSafeFile(dir, `md_${key}.json`);
+    if (fs.existsSync(target)) {
+      return JSON.parse(fs.readFileSync(target, 'utf8')) as MdCacheArtifact;
+    }
+  }
+  return null;
 }
 
 export function saveAdCache(personId: string, artifact: AdCacheArtifact): AdCacheArtifact {
@@ -630,15 +646,19 @@ export function saveAdCache(personId: string, artifact: AdCacheArtifact): AdCach
 
 export function readAdCache(
   personId: string,
-  modelProfile: ModelProfileId,
+  _modelProfile: ModelProfileId,
   mdLord: string,
   adLord: string
 ): AdCacheArtifact | null {
-  const dir = getCacheDir(personId, modelProfile);
   const key = makeAdKey(mdLord, adLord);
-  const target = resolveSafeFile(dir, `ad_${key}.json`);
-  if (!fs.existsSync(target)) return null;
-  return JSON.parse(fs.readFileSync(target, 'utf8')) as AdCacheArtifact;
+  for (const prof of ['gemini', 'anthropic'] as const) {
+    const dir = getCacheDir(personId, prof);
+    const target = resolveSafeFile(dir, `ad_${key}.json`);
+    if (fs.existsSync(target)) {
+      return JSON.parse(fs.readFileSync(target, 'utf8')) as AdCacheArtifact;
+    }
+  }
+  return null;
 }
 
 export function savePdDomainLedger(
@@ -668,43 +688,52 @@ export function savePdDomainLedger(
 
 export function readPdDomainLedger(
   personId: string,
-  modelProfile: ModelProfileId,
+  _modelProfile: ModelProfileId,
   mdLord: string,
   adLord: string,
   domainId: DomainId
 ): PdDomainLedgerArtifact | null {
-  const dir = getCacheDir(personId, modelProfile);
   const key = makeAdKey(mdLord, adLord);
   const safeDomain = validateSafeKey(domainId, 'domainId');
-  const target = resolveSafeFile(dir, `ledgers/${key}/${safeDomain}.json`);
-  if (!fs.existsSync(target)) return null;
-  return JSON.parse(fs.readFileSync(target, 'utf8')) as PdDomainLedgerArtifact;
+  for (const prof of ['gemini', 'anthropic'] as const) {
+    const dir = getCacheDir(personId, prof);
+    const target = resolveSafeFile(dir, `ledgers/${key}/${safeDomain}.json`);
+    if (fs.existsSync(target)) {
+      return JSON.parse(fs.readFileSync(target, 'utf8')) as PdDomainLedgerArtifact;
+    }
+  }
+  return null;
 }
 
 export function listPdDomainLedgersForAd(
   personId: string,
-  modelProfile: ModelProfileId,
+  _modelProfile: ModelProfileId,
   mdLord: string,
   adLord: string
 ): PdDomainLedgerArtifact[] {
-  const dir = getCacheDir(personId, modelProfile);
   const key = makeAdKey(mdLord, adLord);
-  const adLedgerDir = resolveSafeFile(dir, `ledgers/${key}`);
-  if (!fs.existsSync(adLedgerDir)) return [];
+  const byFile = new Map<string, PdDomainLedgerArtifact>();
 
-  const files = fs.readdirSync(adLedgerDir);
-  const results: PdDomainLedgerArtifact[] = [];
-  for (const f of files) {
-    if (!f.endsWith('.json')) continue;
-    try {
-      results.push(
-        JSON.parse(fs.readFileSync(resolveSafeFile(adLedgerDir, f), 'utf8')) as PdDomainLedgerArtifact
-      );
-    } catch {
-      // skip invalid file
+  for (const prof of ['gemini', 'anthropic'] as const) {
+    const dir = getCacheDir(personId, prof);
+    const adLedgerDir = resolveSafeFile(dir, `ledgers/${key}`);
+    if (!fs.existsSync(adLedgerDir)) continue;
+
+    const files = fs.readdirSync(adLedgerDir);
+    for (const f of files) {
+      if (!f.endsWith('.json') || byFile.has(f)) continue;
+      try {
+        byFile.set(
+          f,
+          JSON.parse(fs.readFileSync(resolveSafeFile(adLedgerDir, f), 'utf8')) as PdDomainLedgerArtifact
+        );
+      } catch {
+        // skip invalid file
+      }
     }
   }
-  return results;
+
+  return Array.from(byFile.values());
 }
 
 export interface ProfileCachesSnapshot {
@@ -763,9 +792,36 @@ function readAllForModelProfile(personId: string, modelProfile: ModelProfileId) 
 }
 
 export function listProfileCaches(personId: string): ProfileCachesSnapshot {
+  const geminiRaw = readAllForModelProfile(personId, 'gemini');
+  const anthropicRaw = readAllForModelProfile(personId, 'anthropic');
+
+  const mdMap = new Map<string, MdCacheArtifact>();
+  for (const m of [...geminiRaw.mdCaches, ...anthropicRaw.mdCaches]) {
+    const key = m.mdLord.toLowerCase();
+    if (!mdMap.has(key)) mdMap.set(key, m);
+  }
+
+  const adMap = new Map<string, AdCacheArtifact>();
+  for (const a of [...geminiRaw.adCaches, ...anthropicRaw.adCaches]) {
+    const key = makeAdKey(a.mdLord, a.adLord);
+    if (!adMap.has(key)) adMap.set(key, a);
+  }
+
+  const ledgerMap = new Map<string, PdDomainLedgerArtifact>();
+  for (const l of [...geminiRaw.domainLedgers, ...anthropicRaw.domainLedgers]) {
+    const key = `${makeAdKey(l.mdLord, l.adLord)}:${l.domainId}`;
+    if (!ledgerMap.has(key)) ledgerMap.set(key, l);
+  }
+
+  const unified = {
+    mdCaches: Array.from(mdMap.values()),
+    adCaches: Array.from(adMap.values()),
+    domainLedgers: Array.from(ledgerMap.values()),
+  };
+
   return {
     transits: listTransitBundles(personId),
-    gemini: readAllForModelProfile(personId, 'gemini'),
-    anthropic: readAllForModelProfile(personId, 'anthropic'),
+    gemini: unified,
+    anthropic: unified,
   };
 }

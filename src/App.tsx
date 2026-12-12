@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  getModelProfileLabel,
   type AppSettings,
   type DomainId,
   type ModelProfileId,
@@ -53,7 +52,7 @@ export default function App() {
     refreshInitial();
   }, [refreshInitial]);
 
-  async function handleSelectProfile(personId: string, profile: ModelProfileId) {
+  async function handleSelectProfile(personId: string, _profile?: ModelProfileId) {
     setLoadingProfile(true);
     setGlobalError(null);
     try {
@@ -61,7 +60,7 @@ export default function App() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to load profile.');
       setActiveBundle(data as LoadedProfileBundle);
-      setActiveProfile(profile);
+      setActiveProfile('gemini');
       setView('atlas');
     } catch (err) {
       setGlobalError(err instanceof Error ? err.message : 'Profile load failed.');
@@ -70,10 +69,10 @@ export default function App() {
     }
   }
 
-  function handleOnboarded(bundle: unknown, profile: ModelProfileId) {
+  function handleOnboarded(bundle: unknown, _profile?: ModelProfileId) {
     const loaded = bundle as LoadedProfileBundle;
     setActiveBundle(loaded);
-    setActiveProfile(profile);
+    setActiveProfile('gemini');
     refreshInitial();
     setView('atlas');
   }
@@ -136,7 +135,7 @@ export default function App() {
               className="rounded-md bg-[#1C1917] px-4 py-2 text-xs font-medium text-[#FBF9F5] hover:bg-[#1C1917]/85 transition-colors whitespace-nowrap shrink-0"
             >
               {activeBundle
-                ? `Switch (${getModelProfileLabel(activeProfile)})`
+                ? `Switch (${activeBundle.profile.personId})`
                 : 'Endpoints'}
             </button>
           </div>

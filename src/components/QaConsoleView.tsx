@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Calendar, Check, Clock, Copy, Eye, Send, Sparkles } from 'lucide-react';
 import {
-  getModelProfileLabel,
   LIFELINE_DOMAINS,
   type AppSettings,
   type DomainId,
@@ -120,8 +119,12 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
   const [domainFilter, setDomainFilter] = useState<'auto' | DomainId>(
     initialWindow.domainId || 'auto'
   );
-  const [providerOverride, setProviderOverride] = useState<'private' | 'gemini'>(
-    settings.qaProvider === 'gemini' ? 'gemini' : 'private'
+  const [providerOverride, setProviderOverride] = useState<'private' | 'gemini' | 'anthropic'>(
+    settings.qaProvider === 'gemini'
+      ? 'gemini'
+      : settings.qaProvider === 'anthropic'
+        ? 'anthropic'
+        : 'private'
   );
   const [question, setQuestion] = useState(PRESET_QUESTIONS[0]);
 
@@ -137,7 +140,7 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
   const [result, setResult] = useState<QaResponsePayload | null>(null);
   const [promptPreview, setPromptPreview] = useState<QaPromptPreviewPayload | null>(null);
   const [previewTab, setPreviewTab] = useState<'local' | 'public'>(
-    settings.qaProvider === 'gemini' ? 'public' : 'local'
+    settings.qaProvider === 'gemini' || settings.qaProvider === 'anthropic' ? 'public' : 'local'
   );
   const [copiedPrompt, setCopiedPrompt] = useState(false);
 
@@ -156,8 +159,6 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
   const selectedMdObj =
     bundle.dashaMasterTree.mahadashas.find((m) => m.mdLord === mdLord) ||
     bundle.dashaMasterTree.mahadashas[0];
-
-  const profileLabel = getModelProfileLabel(activeProfile);
 
   function buildRequestPayload(previewOnly = false) {
     return {
@@ -249,7 +250,8 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
     <div className="mx-auto max-w-[1180px] px-6 py-8 space-y-8">
       <div className="border-b border-[#E5DFD3] pb-6 space-y-2">
         <p className="text-xs font-medium tracking-widest uppercase text-[#9A3412]">
-          {bundle.profile.personId} · Logged-In Cache Profile: {profileLabel}
+          {bundle.profile.personId} · Unified Artifact Store: Gemini · Reasoning: Private LLM ·
+          Gemini · Anthropic Claude
         </p>
         <h1 className="font-serif text-3xl font-semibold text-[#1C1917]">
           Downstream Q&amp;A (Month-First Auto-Routing)
@@ -257,8 +259,10 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
         <p className="text-sm text-[#57534E] max-w-3xl leading-relaxed">
           Ask in plain language with just a month or year (no MD, AD, or PD selection needed). The
           router inspects your question, maps the target domain(s), resolves overlapping saved{' '}
-          <strong className="text-[#1C1917]">{profileLabel}</strong> JSON ledger files
-          automatically, and builds focused prompts for both Local (Private) and Public LLMs.
+          <strong className="text-[#1C1917]">Gemini</strong> JSON ledger files automatically, and
+          runs final prediction using <strong className="text-[#1C1917]">Private LLM</strong>,{' '}
+          <strong className="text-[#1C1917]">Gemini</strong>, or{' '}
+          <strong className="text-[#1C1917]">Anthropic Claude</strong>.
         </p>
       </div>
 
@@ -319,32 +323,43 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
             <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
               Downstream Q&amp;A Engine
             </label>
-            <div className="grid grid-cols-2 gap-1 p-1 bg-[#EBE5D8] rounded">
+            <div className="grid grid-cols-3 gap-1 p-1 bg-[#EBE5D8] rounded">
               <button
                 type="button"
                 onClick={() => setProviderOverride('private')}
-                className={`px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                className={`px-1.5 py-1.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
                   providerOverride === 'private'
                     ? 'bg-[#FBF9F5] text-[#1C1917] shadow-xs'
                     : 'text-[#57534E] hover:text-[#1C1917]'
                 }`}
               >
-                Private LLM (Local)
+                Private LLM
               </button>
               <button
                 type="button"
                 onClick={() => setProviderOverride('gemini')}
-                className={`px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                className={`px-1.5 py-1.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
                   providerOverride === 'gemini'
                     ? 'bg-[#FBF9F5] text-[#1C1917] shadow-xs'
                     : 'text-[#57534E] hover:text-[#1C1917]'
                 }`}
               >
-                Gemini (Public)
+                Gemini
+              </button>
+              <button
+                type="button"
+                onClick={() => setProviderOverride('anthropic')}
+                className={`px-1.5 py-1.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                  providerOverride === 'anthropic'
+                    ? 'bg-[#FBF9F5] text-[#1C1917] shadow-xs'
+                    : 'text-[#57534E] hover:text-[#1C1917]'
+                }`}
+              >
+                Anthropic Claude
               </button>
             </div>
             <p className="text-[11px] text-[#57534E]">
-              Reads the full routed JSON ledger file(s) and runs with no timeout limit on Private LLM.
+              Reads the full routed Gemini ledger file(s). Private LLM runs with no timeout limit.
             </p>
           </div>
         </div>
@@ -464,6 +479,56 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
             </div>
           )}
 
+        {providerOverride === 'anthropic' && !settings.anthropicHasApiKey && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3.5 py-2.5 text-xs text-[#57534E]">
+            <span>
+              <strong className="text-[#1C1917]">Anthropic Claude (Q&amp;A Reasoning):</strong> No
+              Anthropic API key is saved in Settings yet (unless{' '}
+              <span className="font-mono">ANTHROPIC_API_KEY</span> is set on the server). Open
+              Settings to configure it, switch to{' '}
+              <strong className="text-[#1C1917]">Gemini</strong> or{' '}
+              <strong className="text-[#1C1917]">Private LLM</strong>, or preview &amp; copy the
+              auto-routed prompt below.
+            </span>
+            <div className="flex items-center gap-3 shrink-0">
+              {onOpenSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="font-medium text-[#9A3412] hover:underline whitespace-nowrap"
+                >
+                  Open Settings
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setProviderOverride('gemini')}
+                className="rounded border border-[#D6CEBE] bg-[#F3EFE6] px-2.5 py-1 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8] whitespace-nowrap"
+              >
+                Point to Gemini
+              </button>
+            </div>
+          </div>
+        )}
+
+        {providerOverride === 'anthropic' && settings.anthropicHasApiKey && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-[#E5DFD3] bg-[#FBF9F5] px-3.5 py-2 text-xs text-[#57534E]">
+            <span>
+              Active Anthropic Claude:{' '}
+              <strong className="font-mono text-[#1C1917]">{settings.anthropicModel}</strong>
+            </span>
+            {onOpenSettings && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="text-[#9A3412] font-medium hover:underline whitespace-nowrap"
+              >
+                Change Model
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label className="text-xs font-semibold uppercase tracking-wider text-[#57534E]">
@@ -494,7 +559,15 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <span className="text-xs text-[#57534E]">
-            Cache: <strong className="text-[#1C1917]">{profileLabel}</strong> · Routing:{' '}
+            Ledger Store: <strong className="text-[#1C1917]">Gemini (Unified)</strong> · Engine:{' '}
+            <strong className="text-[#1C1917]">
+              {providerOverride === 'private'
+                ? 'Private LLM'
+                : providerOverride === 'anthropic'
+                  ? 'Anthropic Claude'
+                  : 'Gemini'}
+            </strong>{' '}
+            · Routing:{' '}
             <span className="font-mono text-[#1C1917]">
               {pinDashaManually ? `Pinned ${mdLord} > ${adLord}` : 'Auto-Route'}
             </span>
@@ -524,9 +597,13 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
             >
               <Send className="w-4 h-4" />
               {loading
-                ? providerOverride === 'private'
-                  ? `Running Private LLM (${formatClockSeconds(elapsedSeconds)})...`
-                  : 'Analyzing Full Ledger...'
+                ? `Running ${
+                    providerOverride === 'private'
+                      ? 'Private LLM'
+                      : providerOverride === 'anthropic'
+                        ? 'Anthropic Claude'
+                        : 'Gemini'
+                  } (${formatClockSeconds(elapsedSeconds)})...`
                 : 'Resolve Timeline'}
             </button>
           </div>

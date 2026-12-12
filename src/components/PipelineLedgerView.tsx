@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowRight,
   Check,
-  Columns2,
   Copy,
   Eye,
   FileJson,
@@ -15,7 +14,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  getModelProfileLabel,
   LIFELINE_DOMAINS,
   type AdCacheArtifact,
   type DomainId,
@@ -57,8 +55,6 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
 }) => {
   const defaultMd = bundle.dashaMasterTree.mahadashas[3] || bundle.dashaMasterTree.mahadashas[0];
   const defaultAd = defaultMd?.ads[6] || defaultMd?.ads[0];
-
-  const [compareMode, setCompareMode] = useState(false);
 
   const [mdLord, setMdLord] = useState(defaultMd?.mdLord || bundle.dashaMasterTree.mahadashas[0]?.mdLord || 'Venus');
   const [adLord, setAdLord] = useState(defaultAd?.adLord || defaultMd?.ads[0]?.adLord || 'Saturn');
@@ -169,9 +165,7 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
     loadCaches();
   }, [loadCaches]);
 
-  const activeBucket = caches?.[activeProfile];
-  const geminiBucket = caches?.gemini;
-  const anthropicBucket = caches?.anthropic;
+  const activeBucket = caches?.gemini;
 
   const findMd = useCallback(
     (b: ProfileCachesSnapshot['gemini'] | undefined, targetMd = mdLord) =>
@@ -208,12 +202,7 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
 
   const totalCreatedMdAdCount = useMemo(() => {
     if (!caches) return 0;
-    return (
-      caches.gemini.mdCaches.length +
-      caches.gemini.adCaches.length +
-      caches.anthropic.mdCaches.length +
-      caches.anthropic.adCaches.length
-    );
+    return caches.gemini.mdCaches.length + caches.gemini.adCaches.length;
   }, [caches]);
 
   function handleCopyCacheJson(key: string, payload: unknown) {
@@ -226,7 +215,7 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
     .toLowerCase()
     .replace(/[^a-z0-9]/g, '')}`;
   const currentTransit = caches?.transits.find((t) => t.adKey === adKey) || null;
-  const profileLabel = getModelProfileLabel(activeProfile);
+  const profileLabel = 'Gemini';
   const canGeneratePdLedgers = Boolean(currentMdCache && currentAdCache);
 
   const selectedPdObj = useMemo(
@@ -831,50 +820,34 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
 
   return (
     <div className="mx-auto max-w-[1280px] px-6 py-8 space-y-8">
-      {/* Top Workbench Header — Locked to Logged-In Profile */}
+      {/* Top Workbench Header — Unified Gemini Artifact Store */}
       <div className="border-b border-[#E5DFD3] pb-6 flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div className="space-y-1.5">
           <p className="text-xs font-medium tracking-widest uppercase text-[#9A3412]">
-            {bundle.profile.personId} · Logged-In Profile: {profileLabel}
+            {bundle.profile.personId} · Unified Artifact Store: Gemini (Visible Across All Q&amp;A Engines)
           </p>
           <h1 className="font-serif text-3xl font-semibold text-[#1C1917]">
             MD Cache, AD Cache &amp; PD Event Ledgers
           </h1>
           <p className="text-sm text-[#57534E] max-w-2xl">
             MD Cache and AD Cache always exclude Moon transits; PD Cache always includes Moon transits
-            to generate the 7 standalone Event Ledgers. Create your one-time MD Cache and AD Cache
-            first before firing PD Event Ledgers.
+            to generate the 7 standalone Event Ledgers under Gemini. Once created, query them with
+            Private LLM, Gemini, or Anthropic Claude in Downstream Q&amp;A.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 shrink-0">
           <button
             type="button"
-            onClick={() => {
-              setCompareMode(false);
-              setLedgerViewTab('created');
-            }}
+            onClick={() => setLedgerViewTab('created')}
             className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
-              !compareMode && ledgerViewTab === 'created'
+              ledgerViewTab === 'created'
                 ? 'border-[#1C1917] bg-[#1C1917] text-[#FBF9F5]'
                 : 'border-[#D6CEBE] bg-[#FBF9F5] text-[#1C1917] hover:bg-[#EBE5D8]'
             }`}
           >
             <FolderOpen className="w-3.5 h-3.5" />
             Created Caches ({totalCreatedMdAdCount})
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setCompareMode((v) => !v)}
-            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
-              compareMode
-                ? 'border-[#1E3A8A] bg-[#1E3A8A] text-[#FBF9F5]'
-                : 'border-[#D6CEBE] bg-[#FBF9F5] text-[#1C1917] hover:bg-[#EBE5D8]'
-            }`}
-          >
-            <Columns2 className="w-3.5 h-3.5" />
-            {compareMode ? 'Comparing Saved Caches' : 'Compare Saved Caches'}
           </button>
 
           {adDomainLedgerCount > 0 && (
@@ -1559,12 +1532,9 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
               <button
                 key={t}
                 type="button"
-                onClick={() => {
-                  setCompareMode(false);
-                  setLedgerViewTab(t);
-                }}
+                onClick={() => setLedgerViewTab(t)}
                 className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                  !compareMode && ledgerViewTab === t
+                  ledgerViewTab === t
                     ? 'bg-[#FBF9F5] text-[#1C1917] shadow-xs'
                     : 'text-[#57534E] hover:text-[#1C1917]'
                 }`}
@@ -1575,7 +1545,7 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
           </div>
 
           <div className="flex items-center gap-3">
-            {!compareMode && (ledgerViewTab === 'md' || ledgerViewTab === 'ad') && (
+            {(ledgerViewTab === 'md' || ledgerViewTab === 'ad') && (
               <div className="flex items-center gap-1 p-0.5 bg-[#EBE5D8] rounded">
                 <button
                   type="button"
@@ -1603,347 +1573,169 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
         </div>
 
         <div className="p-6">
-          {compareMode ? (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              {(['gemini', 'anthropic'] as const).map((prof) => {
-                const bucket = prof === 'gemini' ? geminiBucket : anthropicBucket;
-                const md = findMd(bucket);
-                const ad = findAd(bucket);
-                const domLedger = findDomainLedger(bucket, activeDomainId);
+          {/* CREATED CACHES DIRECTORY (UNIFIED GEMINI MD & AD CACHES ON DISK) */}
+          {ledgerViewTab === 'created' && (
+            <div className="space-y-6">
+              <div className="border-b border-[#E5DFD3] pb-3 flex flex-wrap items-baseline justify-between gap-3">
+                <div>
+                  <h3 className="font-serif text-lg font-semibold text-[#1C1917]">
+                    Created MD &amp; AD Caches Stored on System (Unified Gemini Store)
+                  </h3>
+                  <p className="text-xs text-[#57534E]">
+                    Server folder:{' '}
+                    <span className="font-mono text-[#1C1917]">
+                      data/profiles/{bundle.profile.personId}/caches/gemini/
+                    </span>{' '}
+                    · Visible across Private LLM, Gemini, and Anthropic Claude Q&amp;A.
+                  </p>
+                </div>
+                <span className="font-mono text-xs tabular-nums text-[#57534E]">
+                  {totalCreatedMdAdCount} cache file(s) found
+                </span>
+              </div>
 
-                return (
-                  <div key={prof} className="border border-[#E5DFD3] rounded-lg p-4 space-y-4">
-                    <div className="flex items-baseline justify-between border-b border-[#E5DFD3] pb-2">
-                      <h3
-                        className={`font-serif text-lg font-semibold ${
-                          prof === 'gemini' ? 'text-[#9A3412]' : 'text-[#1E3A8A]'
-                        }`}
-                      >
-                        {getModelProfileLabel(prof)}
-                      </h3>
-                      <span className="font-mono text-xs text-[#57534E]">
-                        {ledgerViewTab === 'pd'
-                          ? domLedger
-                            ? `${domLedger.fileName} · ${domLedger.totalTriggers} events`
-                            : `No ${activeDomainId}.json`
-                          : ledgerViewTab === 'ad'
-                            ? ad
-                              ? ad.modelUsed
-                              : 'No AD Cache'
-                            : md
-                              ? md.modelUsed
-                              : 'No MD Cache'}
-                      </span>
-                    </div>
-
-                    {ledgerViewTab === 'pd' && (
-                      <div className="space-y-3 max-h-[540px] overflow-auto">
-                        {!domLedger ? (
-                          <p className="text-xs text-[#57534E]">
-                            No {getModelProfileLabel(prof)} {activeDomainId}.json generated yet for{' '}
-                            {mdLord} &gt; {adLord}.
-                          </p>
-                        ) : (
-                          domLedger.triggers.slice(0, 60).map((tr) => (
-                            <div
-                              key={tr.triggerId}
-                              className="border-b border-[#E5DFD3]/70 pb-2.5 space-y-1 text-xs"
-                            >
-                              <div className="font-mono text-[11px] text-[#57534E]">
-                                <span className="text-[#1C1917] font-semibold">
-                                  PD #{tr.pdIndex} {tr.pdLord}
-                                </span>{' '}
-                                · {tr.dateWindow} · {tr.scenarioId} · {tr.polarity}
-                              </div>
-                              <div className="font-mono text-[11px] text-[#9A3412]">
-                                {tr.primaryTrigger} ({tr.lunarContext})
-                              </div>
-                              <p className="text-[#1C1917]/90 leading-relaxed">
-                                {tr.eventDescription}
-                              </p>
-                            </div>
-                          ))
-                        )}
-                      </div>
-                    )}
-
-                    {ledgerViewTab === 'ad' && (
-                      <div className="space-y-3 max-h-[540px] overflow-auto text-xs">
-                        {!ad ? (
-                          <p className="text-xs text-[#57534E]">
-                            No {getModelProfileLabel(prof)} AD Cache generated yet.
-                          </p>
-                        ) : (
-                          <>
-                            <p className="text-[#1C1917]">
-                              <strong>ADCHAMBER:</strong> {ad.adChamber.adLordPlacement} · Axis{' '}
-                              {ad.adChamber.mdAdAxis} · {ad.adChamber.netChamberTone}
-                            </p>
-                            {ad.domains.map((d) => (
-                              <div
-                                key={d.domainId}
-                                className="space-y-1.5 border-t border-[#E5DFD3] pt-2"
-                              >
-                                <div className="font-semibold uppercase text-[11px] text-[#57534E]">
-                                  {d.domainId}
-                                </div>
-                                {d.scenarios.map((s) => (
-                                  <div key={s.scenarioId} className="text-[#1C1917]/90">
-                                    <span className="font-mono font-semibold text-[#9A3412]">
-                                      {s.scenarioId}
-                                    </span>{' '}
-                                    ({s.activationState}): {s.adUnfoldingNarrative}
-                                  </div>
-                                ))}
-                              </div>
-                            ))}
-                          </>
-                        )}
-                      </div>
-                    )}
-
-                    {ledgerViewTab === 'md' && (
-                      <div className="space-y-3 max-h-[540px] overflow-auto text-xs">
-                        {!md ? (
-                          <p className="text-xs text-[#57534E]">
-                            No {getModelProfileLabel(prof)} MD Cache generated yet.
-                          </p>
-                        ) : (
-                          <>
-                            <p className="text-[#1C1917]">
-                              <strong>{md.mdLord}:</strong> {md.mdLordProfile.macroTheme}
-                            </p>
-                            {md.domains.map((d) => (
-                              <div
-                                key={d.domainId}
-                                className="space-y-1.5 border-t border-[#E5DFD3] pt-2"
-                              >
-                                <div className="font-semibold text-[#1C1917]">
-                                  {d.domainName} ({d.baselinePromiseScore}%)
-                                </div>
-                                {d.scenarios.map((s) => (
-                                  <div key={s.scenarioId} className="text-[#57534E]">
-                                    <span className="font-mono text-[#9A3412]">{s.scenarioId}</span>{' '}
-                                    [{s.polarity}]: {s.macroPromise}
-                                  </div>
-                                ))}
-                              </div>
-                            ))}
-                          </>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <>
-              {/* CREATED CACHES DIRECTORY (ALL MD & AD CACHES ON DISK) */}
-              {ledgerViewTab === 'created' && (
-                <div className="space-y-6">
-                  <div className="border-b border-[#E5DFD3] pb-3 flex flex-wrap items-baseline justify-between gap-3">
-                    <div>
-                      <h3 className="font-serif text-lg font-semibold text-[#1C1917]">
-                        Created MD &amp; AD Caches Stored on System
-                      </h3>
-                      <p className="text-xs text-[#57534E]">
-                        Server folder:{' '}
-                        <span className="font-mono text-[#1C1917]">
-                          data/profiles/{bundle.profile.personId}/caches/
-                        </span>{' '}
-                        · Inspect any one-time MD Cache or AD Cache saved for Gemini or Anthropic
-                        Claude.
-                      </p>
-                    </div>
-                    <span className="font-mono text-xs tabular-nums text-[#57534E]">
-                      {totalCreatedMdAdCount} cache file(s) found
-                    </span>
-                  </div>
-
-                  {totalCreatedMdAdCount === 0 ? (
-                    <div className="border border-dashed border-[#D6CEBE] rounded-md p-6 text-center text-xs text-[#57534E]">
-                      No MD Cache or AD Cache files have been created yet for{' '}
-                      <span className="font-mono text-[#1C1917]">{bundle.profile.personId}</span>.
-                      Use Steps 1 &amp; 2 above (or Manual Fallback) to create your one-time MD and
-                      AD caches.
-                    </div>
-                  ) : (
-                    <div className="space-y-6">
-                      {(['gemini', 'anthropic'] as const).map((prof) => {
-                        const bucket = prof === 'gemini' ? geminiBucket : anthropicBucket;
-                        const mdList = bucket?.mdCaches || [];
-                        const adList = bucket?.adCaches || [];
-                        if (mdList.length === 0 && adList.length === 0) return null;
-
-                        return (
-                          <div key={prof} className="space-y-3">
-                            <div className="flex items-center justify-between">
-                              <h4
-                                className={`font-serif text-base font-semibold ${
-                                  prof === 'gemini' ? 'text-[#9A3412]' : 'text-[#1E3A8A]'
-                                }`}
-                              >
-                                {getModelProfileLabel(prof)} Profile ({mdList.length} MD ·{' '}
-                                {adList.length} AD)
-                              </h4>
-                              <span className="font-mono text-[11px] text-[#57534E]">
-                                {prof === activeProfile ? 'Active Logged-In Profile' : 'Saved Profile'}
+              {totalCreatedMdAdCount === 0 ? (
+                <div className="border border-dashed border-[#D6CEBE] rounded-md p-6 text-center text-xs text-[#57534E]">
+                  No MD Cache or AD Cache files have been created yet for{' '}
+                  <span className="font-mono text-[#1C1917]">{bundle.profile.personId}</span>.
+                  Use Steps 1 &amp; 2 above (or Manual Fallback) to create your one-time MD and AD
+                  caches.
+                </div>
+              ) : (
+                <div className="divide-y divide-[#E5DFD3] border border-[#E5DFD3] rounded-md">
+                  {(activeBucket?.mdCaches || []).map((m) => {
+                    const fileName = `md_${m.mdLord.toLowerCase().replace(/[^a-z0-9]/g, '')}.json`;
+                    const itemKey = `gemini:md:${m.mdLord}`;
+                    const isExpanded = expandedCreatedJsonKey === itemKey;
+                    return (
+                      <div key={itemKey} className="p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                              <span className="font-semibold text-[#9A3412]">MD CACHE</span>
+                              <span className="font-semibold text-[#1C1917]">{m.mdLord} MD</span>
+                              <span className="text-[#57534E]">({m.mdSpan})</span>
+                              <span className="text-[#57534E]">
+                                · Age {m.ageBracket.from}–{m.ageBracket.to} yrs
                               </span>
                             </div>
-
-                            <div className="divide-y divide-[#E5DFD3] border border-[#E5DFD3] rounded-md">
-                              {mdList.map((m) => {
-                                const fileName = `md_${m.mdLord.toLowerCase().replace(/[^a-z0-9]/g, '')}.json`;
-                                const itemKey = `${prof}:md:${m.mdLord}`;
-                                const isExpanded = expandedCreatedJsonKey === itemKey;
-                                return (
-                                  <div key={itemKey} className="p-4 space-y-3">
-                                    <div className="flex flex-wrap items-center justify-between gap-3">
-                                      <div className="space-y-1">
-                                        <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-                                          <span className="font-semibold text-[#9A3412]">
-                                            MD CACHE
-                                          </span>
-                                          <span className="font-semibold text-[#1C1917]">
-                                            {m.mdLord} MD
-                                          </span>
-                                          <span className="text-[#57534E]">({m.mdSpan})</span>
-                                          <span className="text-[#57534E]">
-                                            · Age {m.ageBracket.from}–{m.ageBracket.to} yrs
-                                          </span>
-                                        </div>
-                                        <div className="font-mono text-[11px] text-[#57534E]">
-                                          data/profiles/{bundle.profile.personId}/caches/{prof}/
-                                          {fileName} · {m.modelUsed} ·{' '}
-                                          {new Date(m.generatedAt).toLocaleString()}
-                                        </div>
-                                      </div>
-
-                                      <div className="flex flex-wrap items-center gap-2">
-                                        {prof === activeProfile && (
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              handleSelectMd(m.mdLord);
-                                              setRawJsonMode(false);
-                                              setLedgerViewTab('md');
-                                            }}
-                                            className="rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8]"
-                                          >
-                                            Open Ledger
-                                          </button>
-                                        )}
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            setExpandedCreatedJsonKey(isExpanded ? null : itemKey)
-                                          }
-                                          className="inline-flex items-center gap-1 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-xs font-medium text-[#1E3A8A] hover:bg-[#EBE5D8]"
-                                        >
-                                          <FileJson className="w-3.5 h-3.5" />
-                                          {isExpanded ? 'Hide JSON' : 'View JSON'}
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => handleCopyCacheJson(itemKey, m)}
-                                          className="inline-flex items-center gap-1 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8]"
-                                        >
-                                          <Copy className="w-3 h-3" />
-                                          {copiedCacheKey === itemKey ? 'Copied' : 'Copy'}
-                                        </button>
-                                      </div>
-                                    </div>
-
-                                    {isExpanded && (
-                                      <pre className="max-h-[420px] overflow-auto rounded border border-[#D6CEBE] bg-[#F3EFE6]/60 p-3 font-mono text-[11px] leading-relaxed text-[#1C1917] whitespace-pre-wrap">
-                                        {JSON.stringify(m, null, 2)}
-                                      </pre>
-                                    )}
-                                  </div>
-                                );
-                              })}
-
-                              {adList.map((a) => {
-                                const adFileKey = `${a.mdLord.toLowerCase().replace(/[^a-z0-9]/g, '')}_${a.adLord.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
-                                const fileName = `ad_${adFileKey}.json`;
-                                const itemKey = `${prof}:ad:${adFileKey}`;
-                                const isExpanded = expandedCreatedJsonKey === itemKey;
-                                return (
-                                  <div key={itemKey} className="p-4 space-y-3">
-                                    <div className="flex flex-wrap items-center justify-between gap-3">
-                                      <div className="space-y-1">
-                                        <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-                                          <span className="font-semibold text-[#1E3A8A]">
-                                            AD CACHE
-                                          </span>
-                                          <span className="font-semibold text-[#1C1917]">
-                                            {a.mdLord} &gt; {a.adLord} AD
-                                          </span>
-                                          <span className="text-[#57534E]">({a.adSpan})</span>
-                                          <span className="text-[#57534E]">
-                                            · Age {a.ageBracket.from}–{a.ageBracket.to} yrs
-                                          </span>
-                                        </div>
-                                        <div className="font-mono text-[11px] text-[#57534E]">
-                                          data/profiles/{bundle.profile.personId}/caches/{prof}/
-                                          {fileName} · {a.modelUsed} ·{' '}
-                                          {new Date(a.generatedAt).toLocaleString()}
-                                        </div>
-                                      </div>
-
-                                      <div className="flex flex-wrap items-center gap-2">
-                                        {prof === activeProfile && (
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setMdLord(a.mdLord);
-                                              setAdLord(a.adLord);
-                                              setRawJsonMode(false);
-                                              setLedgerViewTab('ad');
-                                            }}
-                                            className="rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8]"
-                                          >
-                                            Open Ledger
-                                          </button>
-                                        )}
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            setExpandedCreatedJsonKey(isExpanded ? null : itemKey)
-                                          }
-                                          className="inline-flex items-center gap-1 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-xs font-medium text-[#1E3A8A] hover:bg-[#EBE5D8]"
-                                        >
-                                          <FileJson className="w-3.5 h-3.5" />
-                                          {isExpanded ? 'Hide JSON' : 'View JSON'}
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => handleCopyCacheJson(itemKey, a)}
-                                          className="inline-flex items-center gap-1 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8]"
-                                        >
-                                          <Copy className="w-3 h-3" />
-                                          {copiedCacheKey === itemKey ? 'Copied' : 'Copy'}
-                                        </button>
-                                      </div>
-                                    </div>
-
-                                    {isExpanded && (
-                                      <pre className="max-h-[420px] overflow-auto rounded border border-[#D6CEBE] bg-[#F3EFE6]/60 p-3 font-mono text-[11px] leading-relaxed text-[#1C1917] whitespace-pre-wrap">
-                                        {JSON.stringify(a, null, 2)}
-                                      </pre>
-                                    )}
-                                  </div>
-                                );
-                              })}
+                            <div className="font-mono text-[11px] text-[#57534E]">
+                              data/profiles/{bundle.profile.personId}/caches/gemini/
+                              {fileName} · {m.modelUsed} ·{' '}
+                              {new Date(m.generatedAt).toLocaleString()}
                             </div>
                           </div>
-                        );
-                      })}
-                    </div>
-                  )}
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleSelectMd(m.mdLord);
+                                setRawJsonMode(false);
+                                setLedgerViewTab('md');
+                              }}
+                              className="rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8]"
+                            >
+                              Open Ledger
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setExpandedCreatedJsonKey(isExpanded ? null : itemKey)}
+                              className="inline-flex items-center gap-1 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-xs font-medium text-[#1E3A8A] hover:bg-[#EBE5D8]"
+                            >
+                              <FileJson className="w-3.5 h-3.5" />
+                              {isExpanded ? 'Hide JSON' : 'View JSON'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyCacheJson(itemKey, m)}
+                              className="inline-flex items-center gap-1 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8]"
+                            >
+                              <Copy className="w-3 h-3" />
+                              {copiedCacheKey === itemKey ? 'Copied' : 'Copy'}
+                            </button>
+                          </div>
+                        </div>
+
+                        {isExpanded && (
+                          <pre className="max-h-[420px] overflow-auto rounded border border-[#D6CEBE] bg-[#F3EFE6]/60 p-3 font-mono text-[11px] leading-relaxed text-[#1C1917] whitespace-pre-wrap">
+                            {JSON.stringify(m, null, 2)}
+                          </pre>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {(activeBucket?.adCaches || []).map((a) => {
+                    const adFileKey = `${a.mdLord.toLowerCase().replace(/[^a-z0-9]/g, '')}_${a.adLord.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+                    const fileName = `ad_${adFileKey}.json`;
+                    const itemKey = `gemini:ad:${adFileKey}`;
+                    const isExpanded = expandedCreatedJsonKey === itemKey;
+                    return (
+                      <div key={itemKey} className="p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                              <span className="font-semibold text-[#1E3A8A]">AD CACHE</span>
+                              <span className="font-semibold text-[#1C1917]">
+                                {a.mdLord} &gt; {a.adLord} AD
+                              </span>
+                              <span className="text-[#57534E]">({a.adSpan})</span>
+                              <span className="text-[#57534E]">
+                                · Age {a.ageBracket.from}–{a.ageBracket.to} yrs
+                              </span>
+                            </div>
+                            <div className="font-mono text-[11px] text-[#57534E]">
+                              data/profiles/{bundle.profile.personId}/caches/gemini/
+                              {fileName} · {a.modelUsed} ·{' '}
+                              {new Date(a.generatedAt).toLocaleString()}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMdLord(a.mdLord);
+                                setAdLord(a.adLord);
+                                setRawJsonMode(false);
+                                setLedgerViewTab('ad');
+                              }}
+                              className="rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8]"
+                            >
+                              Open Ledger
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setExpandedCreatedJsonKey(isExpanded ? null : itemKey)}
+                              className="inline-flex items-center gap-1 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-xs font-medium text-[#1E3A8A] hover:bg-[#EBE5D8]"
+                            >
+                              <FileJson className="w-3.5 h-3.5" />
+                              {isExpanded ? 'Hide JSON' : 'View JSON'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyCacheJson(itemKey, a)}
+                              className="inline-flex items-center gap-1 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8]"
+                            >
+                              <Copy className="w-3 h-3" />
+                              {copiedCacheKey === itemKey ? 'Copied' : 'Copy'}
+                            </button>
+                          </div>
+                        </div>
+
+                        {isExpanded && (
+                          <pre className="max-h-[420px] overflow-auto rounded border border-[#D6CEBE] bg-[#F3EFE6]/60 p-3 font-mono text-[11px] leading-relaxed text-[#1C1917] whitespace-pre-wrap">
+                            {JSON.stringify(a, null, 2)}
+                          </pre>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
+            </div>
+          )}
 
               {/* 1. SEPARATE MD CACHE LEDGER */}
               {ledgerViewTab === 'md' && (
@@ -2305,8 +2097,6 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                   )}
                 </div>
               )}
-            </>
-          )}
         </div>
       </div>
 
@@ -2664,7 +2454,6 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        setCompareMode(false);
                         setLedgerViewTab(
                           fallbackVerification.layer === 'MD'
                             ? 'md'
@@ -2681,7 +2470,6 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        setCompareMode(false);
                         setLedgerViewTab('created');
                         setFallbackModalOpen(false);
                       }}
