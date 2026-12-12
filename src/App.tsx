@@ -10,9 +10,10 @@ import { OnboardingView } from './components/OnboardingView';
 import { PipelineLedgerView } from './components/PipelineLedgerView';
 import { PromptBlueprintStudio } from './components/PromptBlueprintStudio';
 import { QaConsoleView } from './components/QaConsoleView';
+import { ReadmeView } from './components/ReadmeView';
 import { SettingsView } from './components/SettingsView';
 
-type AppView = 'onboarding' | 'atlas' | 'pipeline' | 'prompts' | 'qa' | 'settings';
+type AppView = 'onboarding' | 'atlas' | 'pipeline' | 'prompts' | 'qa' | 'settings' | 'readme';
 
 export default function App() {
   const [view, setView] = useState<AppView>('onboarding');
@@ -111,6 +112,7 @@ export default function App() {
                 ['prompts', 'Prompts', !activeBundle],
                 ['qa', 'Q&A Console', !activeBundle],
                 ['settings', 'Settings', false],
+                ['readme', 'README', false],
               ] as Array<[AppView, string, boolean]>
             ).map(([id, label, disabled]) => (
               <button
@@ -198,6 +200,14 @@ export default function App() {
 
         {view === 'settings' && settings && (
           <SettingsView settings={settings} onSaved={(next) => setSettings(next)} />
+        )}
+
+        {view === 'readme' && (
+          <ReadmeView
+            hasActiveProfile={Boolean(activeBundle)}
+            activePersonId={activeBundle?.profile.personId || null}
+            onNavigate={(target) => setView(target)}
+          />
         )}
       </main>
     </div>

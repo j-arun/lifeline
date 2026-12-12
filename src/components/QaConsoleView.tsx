@@ -1,5 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { Calendar, Check, Clock, Copy, Eye, Send, Sparkles } from 'lucide-react';
+import {
+  Calendar,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Copy,
+  Eye,
+  Send,
+  Sparkles,
+} from 'lucide-react';
 import {
   LIFELINE_DOMAINS,
   type AppSettings,
@@ -28,12 +38,21 @@ interface RoutingSummary {
   targetMode: 'local' | 'public';
 }
 
+interface TimelineMilestone {
+  dateWindow: string;
+  pdLabel: string;
+  phaseNote: string;
+}
+
 interface PossibilityEntry {
+  optionRank?: number;
+  optionLabel?: string;
   possibility: string;
   scenarioId: string;
   likelihood: string;
   howItWillHappen: string;
   keyWindows: string;
+  timelineMilestones?: TimelineMilestone[];
 }
 
 interface QaResponsePayload {
@@ -44,10 +63,12 @@ interface QaResponsePayload {
     matchedScenarioIds: string[];
     possibilitiesAndHow?: PossibilityEntry[];
     recommendedWindows: Array<{
+      eventNumber?: number;
       pdLabel: string;
       dateWindow: string;
       corridorId: string;
       trigger: string;
+      polarity?: string;
       meaning: string;
     }>;
     caveatsAndScenarios: string;
@@ -77,6 +98,83 @@ function formatDurationMs(ms?: number): string {
   const mins = Math.floor(totalSec / 60);
   const remSec = Math.round(totalSec % 60);
   return `${mins}m ${String(remSec).padStart(2, '0')}s`;
+}
+
+const ORDINAL_OPTION_LABELS = [
+  'First Option',
+  'Second Option',
+  'Third Option',
+  'Fourth Option',
+  'Fifth Option',
+  'Sixth Option',
+];
+
+function getLikelihoodRank(raw: string): number {
+  const v = String(raw || '').trim().toLowerCase();
+  if (/\b(very\s+high|high|strong|primary)\b/.test(v)) return 0;
+  if (/\b(moderate|medium|secondary|mixed)\b/.test(v)) return 1;
+  return 2;
+}
+
+function sortOptionsByLikelihood(options: PossibilityEntry[]): PossibilityEntry[] {
+  return options
+    .map((item, idx) => ({ item, idx }))
+    .sort(
+      (a, b) =>
+        getLikelihoodRank(a.item.likelihood) - getLikelihoodRank(b.item.likelihood) || a.idx - b.idx
+    )
+    .map(({ item }) => item);
+}
+
+function getOrdinalOptionLabel(index: number): string {
+  return ORDINAL_OPTION_LABELS[index] || `Option ${index + 1}`;
+}
+
+function stripPdParenthetical(text: string): string {
+  return String(text || '')
+    .replace(/\(\s*PD\s*#\d+[^)]*\)/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function deriveOptionTimelineMilestones(
+  item: PossibilityEntry,
+  recommendedWindows: QaResponsePayload['answer']['recommendedWindows']
+): TimelineMilestone[] {
+  if (Array.isArray(item.timelineMilestones) && item.timelineMilestones.length > 0) {
+    return item.timelineMilestones.map((m) => ({
+      dateWindow: String(m.dateWindow || '').trim(),
+      pdLabel: '',
+      phaseNote: String(m.phaseNote || '').trim(),
+    }));
+  }
+
+  const rawText = stripPdParenthetical(item.keyWindows || '');
+  if (!rawText) {
+    const matched = recommendedWindows.slice(0, 2);
+    return matched.map((w) => ({
+      dateWindow: w.dateWindow,
+      pdLabel: '',
+      phaseNote: w.meaning ? w.meaning.split(/[.!?]/)[0].trim() : '',
+    }));
+  }
+
+  const segments = rawText
+    .split(/\s*[·;|]\s*|\s*,\s*(?=\d{4}-\d{2}-\d{2})/i)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  return segments.map((seg) => {
+    const dateMatch = seg.match(/\d{4}-\d{2}-\d{2}(?:\s*\.\.\s*\d{4}-\d{2}-\d{2})?/);
+    const dateWindow = dateMatch ? dateMatch[0].replace(/\s+/g, '') : '';
+    let remainder = dateMatch ? seg.replace(dateMatch[0], '') : seg;
+    remainder = remainder.replace(/^[():\s-]+|[():\s-]+$/g, '').trim();
+    return {
+      dateWindow: dateWindow || seg,
+      pdLabel: '',
+      phaseNote: dateWindow ? remainder : '',
+    };
+  });
 }
 
 interface QaPromptBundle {
@@ -143,6 +241,9 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
     settings.qaProvider === 'gemini' || settings.qaProvider === 'anthropic' ? 'public' : 'local'
   );
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [querySectionOpen, setQuerySectionOpen] = useState(true);
+  const [promptSectionOpen, setPromptSectionOpen] = useState(true);
+  const [resultSectionOpen, setResultSectionOpen] = useState(true);
 
   useEffect(() => {
     if (!loading) {
@@ -189,6 +290,7 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Q&A request failed.');
       setResult(data as QaResponsePayload);
+      setResultSectionOpen(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unexpected Q&A error.');
     } finally {
@@ -216,6 +318,7 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
       if (!res.ok) throw new Error(data.error || 'Could not construct Q&A prompt.');
       setPromptPreview(data as QaPromptPreviewPayload);
       setPreviewTab(providerOverride === 'private' ? 'local' : 'public');
+      setPromptSectionOpen(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Prompt preview error.');
     } finally {
@@ -266,11 +369,52 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
         </p>
       </div>
 
-      <form
-        onSubmit={handleAsk}
-        className="border border-[#E5DFD3] bg-[#F3EFE6]/55 rounded-lg p-6 space-y-5"
-      >
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <section className="border border-[#E5DFD3] bg-[#F3EFE6]/55 rounded-lg p-6 space-y-5">
+        <div
+          className={`flex flex-wrap items-center justify-between gap-4 ${
+            querySectionOpen ? 'border-b border-[#E5DFD3] pb-4' : ''
+          }`}
+        >
+          <div className="space-y-0.5 min-w-0">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#9A3412]">
+              01. Ask Downstream Q&amp;A Console
+            </p>
+            {!querySectionOpen && (
+              <p className="text-xs text-[#57534E] truncate max-w-2xl">
+                {providerOverride === 'private'
+                  ? 'Private LLM'
+                  : providerOverride === 'anthropic'
+                    ? 'Anthropic Claude'
+                    : 'Gemini'}{' '}
+                · {domainFilter === 'auto' ? 'Auto-Route Domain' : `${domainFilter}.json`} ·{' '}
+                {question}
+              </p>
+            )}
+          </div>
+
+          <button
+            type="button"
+            aria-expanded={querySectionOpen}
+            onClick={() => setQuerySectionOpen((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-1.5 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8] transition-colors whitespace-nowrap shrink-0"
+          >
+            {querySectionOpen ? (
+              <>
+                <ChevronUp className="w-3.5 h-3.5" />
+                Minimize
+              </>
+            ) : (
+              <>
+                <ChevronDown className="w-3.5 h-3.5" />
+                Expand
+              </>
+            )}
+          </button>
+        </div>
+
+        {querySectionOpen && (
+          <form onSubmit={handleAsk} className="space-y-5">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="space-y-1.5">
             <label className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
               <span className="inline-flex items-center gap-1.5">
@@ -609,24 +753,26 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
           </div>
         </div>
 
-        {loading && providerOverride === 'private' && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[#9A3412]/30 bg-[#FBF9F5] px-4 py-3 text-xs">
-            <div className="flex items-center gap-2 text-[#1C1917]">
-              <Clock className="w-4 h-4 text-[#9A3412] animate-pulse" />
-              <span>
-                Running full-file analysis on Private LLM (
-                <span className="font-mono font-semibold">
-                  {settings.privateLlmModel || 'Ollama'}
+            {loading && providerOverride === 'private' && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[#9A3412]/30 bg-[#FBF9F5] px-4 py-3 text-xs">
+                <div className="flex items-center gap-2 text-[#1C1917]">
+                  <Clock className="w-4 h-4 text-[#9A3412]" />
+                  <span>
+                    Running full-file analysis on Private LLM (
+                    <span className="font-mono font-semibold">
+                      {settings.privateLlmModel || 'Ollama'}
+                    </span>
+                    ) · <strong className="text-[#9A3412]">No timeout limit</strong>
+                  </span>
+                </div>
+                <span className="font-mono font-semibold tabular-nums text-[#9A3412]">
+                  Elapsed: {formatClockSeconds(elapsedSeconds)}
                 </span>
-                ) · <strong className="text-[#9A3412]">No timeout limit</strong>
-              </span>
-            </div>
-            <span className="font-mono font-semibold tabular-nums text-[#9A3412]">
-              Elapsed: {formatClockSeconds(elapsedSeconds)}
-            </span>
-          </div>
+              </div>
+            )}
+          </form>
         )}
-      </form>
+      </section>
 
       {error && (
         <div className="rounded-md border border-[#9A3412]/30 bg-[#9A3412]/5 px-4 py-3 text-xs text-[#9A3412]">
@@ -635,11 +781,15 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
       )}
 
       {promptPreview && activePreviewBundle && (
-        <div className="border border-[#D6CEBE] rounded-lg bg-[#FBF9F5] p-6 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E5DFD3] pb-4">
+        <section className="border border-[#D6CEBE] rounded-lg bg-[#FBF9F5] p-6 space-y-5">
+          <div
+            className={`flex flex-wrap items-center justify-between gap-4 ${
+              promptSectionOpen ? 'border-b border-[#E5DFD3] pb-4' : ''
+            }`}
+          >
             <div className="space-y-1">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-[#9A3412]">
-                Constructed Q&amp;A Prompt &amp; Auto-Router Inspection
+                02. Constructed Q&amp;A Prompt &amp; Auto-Router Inspection
               </p>
               <h2 className="font-serif text-xl font-semibold text-[#1C1917]">
                 {promptPreview.routingSummary.targetMonthLabel} ·{' '}
@@ -648,144 +798,204 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="grid grid-cols-2 gap-1 p-1 bg-[#EBE5D8] rounded">
-                <button
-                  type="button"
-                  onClick={() => setPreviewTab('local')}
-                  className={`px-3 py-1.5 text-xs font-medium rounded transition-colors ${
-                    previewTab === 'local'
-                      ? 'bg-[#FBF9F5] text-[#1C1917] shadow-xs'
-                      : 'text-[#57534E] hover:text-[#1C1917]'
-                  }`}
-                >
-                  Local Prompt ({promptPreview.prompts.local.triggersIncluded} triggers)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPreviewTab('public')}
-                  className={`px-3 py-1.5 text-xs font-medium rounded transition-colors ${
-                    previewTab === 'public'
-                      ? 'bg-[#FBF9F5] text-[#1C1917] shadow-xs'
-                      : 'text-[#57534E] hover:text-[#1C1917]'
-                  }`}
-                >
-                  Public Prompt ({promptPreview.prompts.public.triggersIncluded} triggers)
-                </button>
-              </div>
+              {promptSectionOpen && (
+                <>
+                  <div className="grid grid-cols-2 gap-1 p-1 bg-[#EBE5D8] rounded">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewTab('local')}
+                      className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                        previewTab === 'local'
+                          ? 'bg-[#FBF9F5] text-[#1C1917] shadow-xs'
+                          : 'text-[#57534E] hover:text-[#1C1917]'
+                      }`}
+                    >
+                      Local Prompt ({promptPreview.prompts.local.triggersIncluded} triggers)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewTab('public')}
+                      className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                        previewTab === 'public'
+                          ? 'bg-[#FBF9F5] text-[#1C1917] shadow-xs'
+                          : 'text-[#57534E] hover:text-[#1C1917]'
+                      }`}
+                    >
+                      Public Prompt ({promptPreview.prompts.public.triggersIncluded} triggers)
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleCopyCombinedPrompt(activePreviewBundle)}
+                    className="inline-flex items-center gap-1.5 rounded border border-[#D6CEBE] bg-[#F3EFE6] px-3 py-1.5 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8] whitespace-nowrap"
+                  >
+                    {copiedPrompt ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-[#14532D]" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        Copy Full Prompt
+                      </>
+                    )}
+                  </button>
+                </>
+              )}
 
               <button
                 type="button"
-                onClick={() => handleCopyCombinedPrompt(activePreviewBundle)}
-                className="inline-flex items-center gap-1.5 rounded border border-[#D6CEBE] bg-[#F3EFE6] px-3 py-1.5 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8]"
+                aria-expanded={promptSectionOpen}
+                onClick={() => setPromptSectionOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-1.5 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8] transition-colors whitespace-nowrap"
               >
-                {copiedPrompt ? (
+                {promptSectionOpen ? (
                   <>
-                    <Check className="w-3.5 h-3.5 text-[#14532D]" />
-                    Copied
+                    <ChevronUp className="w-3.5 h-3.5" />
+                    Minimize
                   </>
                 ) : (
                   <>
-                    <Copy className="w-3.5 h-3.5" />
-                    Copy Full Prompt
+                    <ChevronDown className="w-3.5 h-3.5" />
+                    Expand
                   </>
                 )}
               </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs bg-[#F3EFE6]/70 border border-[#E5DFD3] rounded-md p-3.5">
-            <div>
-              <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
-                Month Resolved
-              </span>
-              <span className="font-mono text-[#1C1917]">
-                {promptPreview.routingSummary.targetMonthLabel}
-              </span>
-            </div>
-            <div>
-              <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
-                Auto-Resolved Window(s)
-              </span>
-              <span className="font-mono text-[#1C1917]">
-                {promptPreview.routingSummary.resolvedAdWindows.join(' ; ')}
-              </span>
-            </div>
-            <div>
-              <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
-                Routed Ledger JSON(s)
-              </span>
-              <span className="font-mono text-[#1C1917]">
-                {promptPreview.ledgerFilesRead.join(', ')}
-              </span>
-            </div>
-            <div>
-              <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
-                Month Direct Matches
-              </span>
-              <span className="font-mono text-[#1C1917]">
-                {promptPreview.routingSummary.monthMatchedCount} /{' '}
-                {promptPreview.totalLedgerTriggers} total
-              </span>
-            </div>
-          </div>
+          {promptSectionOpen && (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs bg-[#F3EFE6]/70 border border-[#E5DFD3] rounded-md p-3.5">
+                <div>
+                  <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
+                    Month Resolved
+                  </span>
+                  <span className="font-mono text-[#1C1917]">
+                    {promptPreview.routingSummary.targetMonthLabel}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
+                    Auto-Resolved Window(s)
+                  </span>
+                  <span className="font-mono text-[#1C1917]">
+                    {promptPreview.routingSummary.resolvedAdWindows.join(' ; ')}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
+                    Routed Ledger JSON(s)
+                  </span>
+                  <span className="font-mono text-[#1C1917]">
+                    {promptPreview.ledgerFilesRead.join(', ')}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
+                    Month Direct Matches
+                  </span>
+                  <span className="font-mono text-[#1C1917]">
+                    {promptPreview.routingSummary.monthMatchedCount} /{' '}
+                    {promptPreview.totalLedgerTriggers} total
+                  </span>
+                </div>
+              </div>
 
-          {promptPreview.routingSummary.monthCoverageNote && (
-            <div className="rounded border border-[#9A3412]/30 bg-[#9A3412]/5 px-3.5 py-2 text-xs text-[#9A3412]">
-              {promptPreview.routingSummary.monthCoverageNote}
-            </div>
+              {promptPreview.routingSummary.monthCoverageNote && (
+                <div className="rounded border border-[#9A3412]/30 bg-[#9A3412]/5 px-3.5 py-2 text-xs text-[#9A3412]">
+                  {promptPreview.routingSummary.monthCoverageNote}
+                </div>
+              )}
+
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                    System Instruction ({previewTab === 'local' ? 'Local Private LLM' : 'Public LLM'})
+                  </span>
+                  <pre className="max-h-56 overflow-auto rounded border border-[#E5DFD3] bg-[#F3EFE6]/60 p-3 text-xs font-mono whitespace-pre-wrap text-[#1C1917]">
+                    {activePreviewBundle.systemInstruction}
+                  </pre>
+                </div>
+
+                <div className="space-y-1">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                    User Prompt &amp; Routed Compact Ledger JSON
+                  </span>
+                  <pre className="max-h-80 overflow-auto rounded border border-[#E5DFD3] bg-[#F3EFE6]/60 p-3 text-xs font-mono whitespace-pre-wrap text-[#1C1917]">
+                    {activePreviewBundle.userPrompt}
+                  </pre>
+                </div>
+              </div>
+            </>
           )}
-
-          <div className="space-y-3">
-            <div className="space-y-1">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-                System Instruction ({previewTab === 'local' ? 'Local Private LLM' : 'Public LLM'})
-              </span>
-              <pre className="max-h-56 overflow-auto rounded border border-[#E5DFD3] bg-[#F3EFE6]/60 p-3 text-xs font-mono whitespace-pre-wrap text-[#1C1917]">
-                {activePreviewBundle.systemInstruction}
-              </pre>
-            </div>
-
-            <div className="space-y-1">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-                User Prompt &amp; Routed Compact Ledger JSON
-              </span>
-              <pre className="max-h-80 overflow-auto rounded border border-[#E5DFD3] bg-[#F3EFE6]/60 p-3 text-xs font-mono whitespace-pre-wrap text-[#1C1917]">
-                {activePreviewBundle.userPrompt}
-              </pre>
-            </div>
-          </div>
-        </div>
+        </section>
       )}
 
       {result && (
-        <div className="border border-[#E5DFD3] rounded-lg bg-[#FBF9F5] p-6 space-y-6">
-          <div className="flex flex-wrap items-baseline justify-between gap-4 border-b border-[#E5DFD3] pb-4">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-[#9A3412]" />
-              <span
-                className={`font-mono text-xs font-semibold uppercase ${
-                  result.answer.supportedInAd ? 'text-[#14532D]' : 'text-[#9A3412]'
-                }`}
-              >
-                {result.answer.supportedInAd
-                  ? 'Supported Trigger Windows Found in Ledger'
-                  : 'Not Supported / Low Support in Routed Window'}
-              </span>
+        <section className="border border-[#E5DFD3] rounded-lg bg-[#FBF9F5] p-6 space-y-6">
+          <div
+            className={`flex flex-wrap items-center justify-between gap-4 ${
+              resultSectionOpen ? 'border-b border-[#E5DFD3] pb-4' : ''
+            }`}
+          >
+            <div className="space-y-1">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#9A3412]">
+                03. Timeline Resolution &amp; Full-File Answer
+              </p>
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-[#9A3412]" />
+                  <span
+                    className={`font-mono text-xs font-semibold uppercase ${
+                      result.answer.supportedInAd ? 'text-[#14532D]' : 'text-[#9A3412]'
+                    }`}
+                  >
+                    {result.answer.supportedInAd
+                      ? 'Supported Trigger Windows Found in Ledger'
+                      : 'Not Supported / Low Support in Routed Window'}
+                  </span>
+                </div>
+                <div className="font-mono text-xs tabular-nums text-[#57534E] flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span>
+                    Full File Read: {result.ledgerFilesRead.join(', ')} (
+                    {(result.ledgerBytesRead / 1024).toFixed(1)} KB) · {result.triggersScannedCount}/
+                    {result.totalLedgerTriggers} triggers · {result.providerUsed.toUpperCase()} (
+                    {result.modelUsed})
+                  </span>
+                  {typeof result.elapsedMs === 'number' && (
+                    <span className="inline-flex items-center gap-1 font-semibold text-[#9A3412]">
+                      · <Clock className="w-3 h-3" /> Time taken: {formatDurationMs(result.elapsedMs)}
+                    </span>
+                  )}
+                </div>
+              </div>
             </div>
-            <div className="font-mono text-xs tabular-nums text-[#57534E] flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span>
-                Full File Read: {result.ledgerFilesRead.join(', ')} (
-                {(result.ledgerBytesRead / 1024).toFixed(1)} KB) · {result.triggersScannedCount}/
-                {result.totalLedgerTriggers} triggers · {result.providerUsed.toUpperCase()} (
-                {result.modelUsed})
-              </span>
-              {typeof result.elapsedMs === 'number' && (
-                <span className="inline-flex items-center gap-1 font-semibold text-[#9A3412]">
-                  · <Clock className="w-3 h-3" /> Time taken: {formatDurationMs(result.elapsedMs)}
-                </span>
+
+            <button
+              type="button"
+              aria-expanded={resultSectionOpen}
+              onClick={() => setResultSectionOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-1.5 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8] transition-colors whitespace-nowrap shrink-0"
+            >
+              {resultSectionOpen ? (
+                <>
+                  <ChevronUp className="w-3.5 h-3.5" />
+                  Minimize
+                </>
+              ) : (
+                <>
+                  <ChevronDown className="w-3.5 h-3.5" />
+                  Expand
+                </>
               )}
-            </div>
+            </button>
           </div>
+
+          {resultSectionOpen && (
+            <>
 
           {result.routingSummary && (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs bg-[#F3EFE6]/70 border border-[#E5DFD3] rounded-md p-3.5">
@@ -827,78 +1037,235 @@ export const QaConsoleView: React.FC<QaConsoleViewProps> = ({
             </div>
           )}
 
-          <div className="space-y-2">
-            <h2 className="font-serif text-xl font-semibold text-[#1C1917]">Verdict Summary</h2>
-            <p className="text-[15px] leading-relaxed text-[#1C1917]">
+          <div className="space-y-3 border-b border-[#E5DFD3] pb-5">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="font-serif text-xl font-semibold text-[#1C1917]">Verdict Summary</h2>
+              <div className="font-mono text-xs text-[#57534E]">
+                Domains: {result.answer.matchedDomainIds.join(', ')}
+                {result.answer.matchedScenarioIds.length > 0 && (
+                  <> · Scenarios: {result.answer.matchedScenarioIds.join(', ')}</>
+                )}
+              </div>
+            </div>
+            <p className="text-[15px] leading-relaxed text-[#1C1917] whitespace-pre-line">
               {result.answer.verdictSummary}
             </p>
-            <div className="font-mono text-xs text-[#57534E]">
-              Domains: {result.answer.matchedDomainIds.join(', ')} · Scenarios:{' '}
-              {result.answer.matchedScenarioIds.join(', ')}
-            </div>
           </div>
 
           {Array.isArray(result.answer.possibilitiesAndHow) &&
-            result.answer.possibilitiesAndHow.length > 0 && (
-              <div className="space-y-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-[#57534E]">
-                  All Possibilities &amp; How Each Will Happen (Full-File Analysis)
-                </h3>
-                <div className="divide-y divide-[#E5DFD3] border border-[#E5DFD3] rounded-md bg-[#F3EFE6]/35">
-                  {result.answer.possibilitiesAndHow.map((item, idx) => (
-                    <div key={idx} className="p-4 space-y-1.5">
-                      <div className="flex flex-wrap items-baseline justify-between gap-2">
-                        <span className="font-serif text-sm font-semibold text-[#1C1917]">
-                          {item.possibility}
-                        </span>
-                        <span className="font-mono text-[11px] text-[#9A3412]">
-                          {item.scenarioId} · Likelihood: {item.likelihood}
-                        </span>
+            result.answer.possibilitiesAndHow.length > 0 && (() => {
+              const sortedOptions = sortOptionsByLikelihood(result.answer.possibilitiesAndHow);
+              return (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[#57534E]">
+                      Possibilities &amp; Timeline (Ordered High to Moderate Likelihood)
+                    </h3>
+                    <span className="font-mono text-[11px] tabular-nums text-[#57534E]">
+                      {sortedOptions.length} {sortedOptions.length === 1 ? 'option' : 'options'}
+                    </span>
+                  </div>
+
+                  <div className="border border-[#E5DFD3] rounded-md bg-[#FBF9F5] overflow-hidden">
+                    <div className="hidden lg:grid lg:grid-cols-12 bg-[#F3EFE6]/75 border-b border-[#E5DFD3] text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                      <div className="lg:col-span-7 px-5 py-2.5">
+                        Option Summary (First, Second &amp; Third Options)
                       </div>
-                      <p className="text-xs leading-relaxed text-[#1C1917]/90">
-                        <strong className="text-[#1C1917]">How it will happen:</strong>{' '}
-                        {item.howItWillHappen}
-                      </p>
-                      {item.keyWindows && (
-                        <div className="font-mono text-[11px] text-[#57534E]">
-                          Key windows: {item.keyWindows}
+                      <div className="lg:col-span-5 px-5 py-2.5 border-l border-[#E5DFD3]">
+                        Timeline
+                      </div>
+                    </div>
+
+                    <div className="divide-y divide-[#E5DFD3]">
+                      {sortedOptions.map((item, idx) => {
+                        const optionLabel = getOrdinalOptionLabel(idx);
+                        const milestones = deriveOptionTimelineMilestones(
+                          item,
+                          result.answer.recommendedWindows
+                        );
+                        const cleanedSpan = stripPdParenthetical(item.keyWindows || '');
+                        const isHigh = getLikelihoodRank(item.likelihood) === 0;
+
+                        return (
+                          <div
+                            key={idx}
+                            className="grid grid-cols-1 lg:grid-cols-12 items-stretch"
+                          >
+                            {/* Left-hand side: Option rank, likelihood & plain-English summary */}
+                            <div className="lg:col-span-7 p-5 space-y-2.5">
+                              <div className="flex flex-wrap items-center gap-2 text-xs">
+                                <span className="font-semibold text-[#9A3412]">{optionLabel}</span>
+                                <span aria-hidden="true" className="text-[#D6CEBE]">
+                                  ·
+                                </span>
+                                <span
+                                  className={`font-mono text-[11px] font-semibold ${
+                                    isHigh ? 'text-[#14532D]' : 'text-[#1C1917]'
+                                  }`}
+                                >
+                                  Likelihood: {item.likelihood}
+                                </span>
+                                <span aria-hidden="true" className="text-[#D6CEBE]">
+                                  ·
+                                </span>
+                                <span className="font-mono text-[11px] text-[#57534E]">
+                                  {item.scenarioId}
+                                </span>
+                              </div>
+
+                              <h4 className="font-serif text-base font-semibold text-[#1C1917] leading-snug">
+                                {item.possibility}
+                              </h4>
+
+                              <p className="text-[13.5px] leading-relaxed text-[#1C1917]/90 whitespace-pre-line">
+                                {item.howItWillHappen}
+                              </p>
+                            </div>
+
+                            {/* Right-hand side: Clean chronological timeline dates */}
+                            <div className="lg:col-span-5 p-5 bg-[#F3EFE6]/30 border-t lg:border-t-0 lg:border-l border-[#E5DFD3] flex flex-col justify-between space-y-3">
+                              <div className="space-y-3">
+                                <span className="lg:hidden block text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
+                                  Timeline
+                                </span>
+
+                                {milestones.length > 0 ? (
+                                  <ol className="space-y-2.5">
+                                    {milestones.map((m, mIdx) => (
+                                      <li
+                                        key={mIdx}
+                                        className="relative pl-4 border-l border-[#D6CEBE] space-y-0.5"
+                                      >
+                                        <span className="block font-mono text-xs font-semibold tabular-nums text-[#9A3412]">
+                                          {m.dateWindow || 'Window TBD'}
+                                        </span>
+                                        {m.phaseNote && (
+                                          <p className="text-xs text-[#1C1917]/85 leading-snug">
+                                            {m.phaseNote}
+                                          </p>
+                                        )}
+                                      </li>
+                                    ))}
+                                  </ol>
+                                ) : (
+                                  <p className="font-mono text-xs text-[#57534E]">
+                                    No specific dates cited for this branch.
+                                  </p>
+                                )}
+                              </div>
+
+                              {cleanedSpan && (
+                                <div className="pt-2 border-t border-[#E5DFD3]/80 font-mono text-[11px] tabular-nums text-[#57534E]">
+                                  Timeline: {cleanedSpan}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+          {result.answer.recommendedWindows.length > 0 && (() => {
+            let breakthroughCounter = 0;
+            const enrichedEvents = result.answer.recommendedWindows.map((win, idx) => {
+              const pol = String(win.polarity || '').trim();
+              const isBreakthrough =
+                pol.toLowerCase() === 'breakthrough' ||
+                (!pol && /\bbreakthrough\b/i.test(`${win.trigger} ${win.meaning}`));
+              const breakthroughNumber = isBreakthrough ? ++breakthroughCounter : null;
+              return {
+                ...win,
+                eventNo: win.eventNumber ?? idx + 1,
+                polarityLabel: pol || (isBreakthrough ? 'Breakthrough' : 'Supportive'),
+                isBreakthrough,
+                breakthroughNumber,
+              };
+            });
+
+            return (
+              <div className="space-y-3 pt-2">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[#57534E]">
+                    Events &amp; Numbered Breakthroughs From {result.ledgerFilesRead.join(', ')}
+                  </h3>
+                  <span className="font-mono text-[11px] tabular-nums text-[#57534E]">
+                    {enrichedEvents.length} {enrichedEvents.length === 1 ? 'event' : 'events'}
+                    {breakthroughCounter > 0
+                      ? ` · ${breakthroughCounter} ${
+                          breakthroughCounter === 1 ? 'breakthrough' : 'breakthroughs'
+                        }`
+                      : ''}
+                  </span>
+                </div>
+                <div className="divide-y divide-[#E5DFD3] border border-[#E5DFD3] rounded-md bg-[#FBF9F5]">
+                  {enrichedEvents.map((win, idx) => (
+                    <div key={idx} className="p-4 flex items-start gap-4">
+                      <span className="font-mono text-xs font-semibold tabular-nums text-[#57534E] pt-0.5 shrink-0">
+                        #{String(win.eventNo).padStart(2, '0')}
+                      </span>
+                      <div className="space-y-1.5 min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2 font-mono text-xs tabular-nums">
+                          <span className="font-semibold text-[#9A3412]">{win.dateWindow}</span>
+                          <span aria-hidden="true" className="text-[#D6CEBE]">
+                            ·
+                          </span>
+                          <span
+                            className={`font-semibold ${
+                              win.isBreakthrough
+                                ? 'text-[#14532D]'
+                                : win.polarityLabel === 'Caution' ||
+                                    win.polarityLabel === 'Friction'
+                                  ? 'text-[#9A3412]'
+                                  : 'text-[#1E3A8A]'
+                            }`}
+                          >
+                            {win.isBreakthrough
+                              ? `Breakthrough #${win.breakthroughNumber}`
+                              : win.polarityLabel}
+                          </span>
+                          <span aria-hidden="true" className="text-[#D6CEBE]">
+                            ·
+                          </span>
+                          <span className="text-[#1C1917]">{win.pdLabel}</span>
+                          {win.trigger && (
+                            <>
+                              <span aria-hidden="true" className="text-[#D6CEBE]">
+                                ·
+                              </span>
+                              <span className="text-[#57534E]">{win.trigger}</span>
+                            </>
+                          )}
+                          {win.corridorId && (
+                            <>
+                              <span aria-hidden="true" className="text-[#D6CEBE]">
+                                ·
+                              </span>
+                              <span className="text-[#57534E]">{win.corridorId}</span>
+                            </>
+                          )}
                         </div>
-                      )}
+                        <p className="text-xs leading-relaxed text-[#1C1917]/90">{win.meaning}</p>
+                      </div>
                     </div>
                   ))}
                 </div>
               </div>
-            )}
+            );
+          })()}
 
-          {result.answer.recommendedWindows.length > 0 && (
-            <div className="space-y-3">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-[#57534E]">
-                Cited PD &amp; Date Windows From {result.ledgerFilesRead.join(', ')}
-              </h3>
-              <div className="divide-y divide-[#E5DFD3] border border-[#E5DFD3] rounded-md">
-                {result.answer.recommendedWindows.map((win, idx) => (
-                  <div key={idx} className="p-4 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-                      <span className="font-semibold text-[#1C1917]">{win.pdLabel}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-[#9A3412]">{win.dateWindow}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-[#1E3A8A]">{win.trigger}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-[#57534E]">{win.corridorId}</span>
-                    </div>
-                    <p className="text-xs leading-relaxed text-[#1C1917]/90">{win.meaning}</p>
-                  </div>
-                ))}
-              </div>
+          {result.answer.caveatsAndScenarios && (
+            <div className="border-t border-[#E5DFD3] pt-4 text-xs text-[#57534E] leading-relaxed">
+              <strong className="text-[#1C1917]">Scenario Nuances &amp; Caveats:</strong>{' '}
+              {result.answer.caveatsAndScenarios}
             </div>
           )}
-
-          <div className="border-t border-[#E5DFD3] pt-4 text-xs text-[#57534E] leading-relaxed">
-            <strong className="text-[#1C1917]">Scenario Nuances &amp; Caveats:</strong>{' '}
-            {result.answer.caveatsAndScenarios}
-          </div>
-        </div>
+            </>
+          )}
+        </section>
       )}
     </div>
   );

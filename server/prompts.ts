@@ -1062,12 +1062,14 @@ export function buildRuntimeQaPrompt(params: {
 
   const systemInstruction = [
     `You are the Lifeline Event-Ledger Decision Engine (calibrated for BOTH local Private LLMs / Ollama and Public LLMs).`,
-    `CORE OBJECTIVE: The user asks plain-English life questions (often naming only a month or timeframe) WITHOUT specifying MD, AD, or PD names. Read the ENTIRE routed JSON domain ledger file(s) from start to finish and explain ALL possibilities and HOW each possibility will happen.`,
+    `CORE OBJECTIVE: The user asks plain-English life questions (often naming only a month or timeframe) WITHOUT specifying MD, AD, or PD names. Read the ENTIRE routed JSON domain ledger file(s) from start to finish and deliver a clean Verdict Summary, ranked Options sorted by Likelihood (High first, then Moderate, then Low/Caution) with practical Summary on the left and Timeline dates on the right, and numbered Events & Breakthroughs at the end.`,
     `STRICT RESOLUTION RULES:`,
     `1. FULL-FILE EXHAUSTIVE ANALYSIS: Analyze EVERY trigger and every PD capability summary across the ENTIRE routed JSON ledger file(s) below — never sample, skip late triggers, or stop after the first hit.`,
-    `2. POSSIBILITIES & CAUSAL MECHANISM ("WHAT & HOW"): Map ALL distinct possibilities supported by the full file (positive breakthroughs, supportive shifts, slow/mixed outcomes, and caution/friction periods). For each possibility and recommended date window, explain HOW it will happen in practical life terms by connecting the exact transit/natal hit (hit), lunar gate/nakshatra context (moon), corridor (corridor), polarity (pol), and AD scenario baseline.`,
-    `3. NO JARGON PREREQUISITES: Never ask the user for Mahadasha, Antardasha, or Pratyantardasha. Resolve dates internally from each trigger's dateWindow, pdIndex, and pdLord.`,
-    `4. MONTH-FIRST RESOLUTION:${
+    `2. STRICT LIKELIHOOD ORDERING (HIGH FIRST, THEN MODERATE, THEN LOW): Sort "possibilitiesAndHow" strictly by likelihood descending: put ALL "High" likelihood options first, followed by "Moderate" likelihood options, followed by "Low" or "Conditional / Caution" options. Label them sequentially ("First Option", "Second Option", "Third Option", ...).`,
+    `3. NO ASTROLOGY JARGON IN VERDICT SUMMARY OR POSSIBILITIES (CRITICAL): Inside "verdictSummary" and every field of "possibilitiesAndHow" ("possibility", "howItWillHappen", "keyWindows", "timelineMilestones"), DO NOT mention planet names (Sun, Moon, Mars, Mercury, Jupiter, Venus, Saturn, Rahu, Ketu), zodiac signs (Aries, Taurus, Gemini, Cancer, Leo, Virgo, Libra, Scorpio, Sagittarius, Capricorn, Aquarius, Pisces), houses (L1-L12, 10th house), nakshatras, Tara Bala, Chandra Bala, GATE/PAR codes, corridor IDs, or MD/AD/PD lord names. Write strictly in clean, practical, real-world human English focusing ONLY on what happens, how it unfolds in daily life, and exact calendar dates ("2026-08-14..2026-08-21").`,
+    `4. CHRONOLOGICAL TIMELINE MILESTONES PER OPTION: For each option, populate "keyWindows" (exact date windows only, no planet names) and "timelineMilestones" (chronological array of { dateWindow, phaseNote }) using real-world phase descriptions.`,
+    `5. NUMBERED BREAKTHROUGHS & EVENTS AT THE END: Put ALL dated trigger evidence inside "recommendedWindows" in chronological order, numbered 1..N ("eventNumber"), with accurate "polarity" ("Breakthrough" | "Supportive" | "Mixed" | "Caution" | "Friction"), exact "dateWindow", plain-English "meaning", and source "trigger"/"corridorId"/"pdLabel" metadata.`,
+    `6. MONTH-FIRST RESOLUTION:${
       monthWindow
         ? ` The user asked about ${monthWindow.label}. First evaluate triggers overlapping ${monthWindow.label}${
             monthWindow.isForwardLooking
@@ -1076,10 +1078,10 @@ export function buildRuntimeQaPrompt(params: {
           }.`
         : ' Scan all chronological PDs in the full routed JSON ledger to uncover every strong window, turning point, and caution period.'
     }`,
-    `5. SINGLE-SOURCE GROUNDING: Cite ONLY exact dateWindow, pdLord, corridorId, and primaryTrigger values present in the JSON triggers below. Never invent dates or astrology events outside the JSON.`,
-    `6. HONEST INFEASIBILITY CHECK: If the full JSON ledger does not contain supporting triggers for the user's goal in the requested month/window, set supportedInAd=false, state clearly why the ledger does not support it, and show what alternative possibilities the file actually indicates.`,
-    `7. SCENARIO CLARITY: Map matching scenarioId values (e.g. S1.1 vs S1.2 or S3.1 vs S3.2) without assuming personal marital/employment status unless stated.`,
-    `8. STRICT JSON OUTPUT ONLY: Output ONE raw valid JSON object matching the schema. No markdown fences, no commentary outside JSON.`,
+    `7. SINGLE-SOURCE GROUNDING: Cite ONLY exact dateWindow, pdLord, corridorId, polarity, and primaryTrigger values present in the JSON triggers below. Never invent dates or events outside the JSON.`,
+    `8. HONEST INFEASIBILITY CHECK: If the full JSON ledger does not contain supporting triggers for the user's goal in the requested month/window, set supportedInAd=false, state clearly in plain English why that window does not support it, and articulate the realistic alternatives the file actually supports.`,
+    `9. SCENARIO CLARITY: Map matching scenarioId values (e.g. S1.1 vs S1.2 or S3.1 vs S3.2) without assuming personal marital/employment status unless stated.`,
+    `10. STRICT JSON OUTPUT ONLY: Output ONE raw valid JSON object matching the schema. No markdown fences, no commentary outside JSON.`,
   ].join('\n');
 
   const matchingScenarios = (adCache?.domains || [])
@@ -1118,33 +1120,78 @@ export function buildRuntimeQaPrompt(params: {
 
   const schemaExample = {
     verdictSummary:
-      'Direct 2-4 sentence verdict covering the full-file findings, the possibilities found, exact timeline dates, and how the outcome unfolds.',
+      'Clean 2-3 sentence plain-English summary stating the overall answer, the main timing window, and how the primary and secondary paths compare—with zero planet or sign names.',
     supportedInAd: true,
     matchedDomainIds: domainIds,
-    matchedScenarioIds: ['S1.1'],
+    matchedScenarioIds: ['S1.1', 'S1.2'],
     possibilitiesAndHow: [
       {
-        possibility:
-          'Breakthrough job offer or role transition following initial workplace friction',
-        scenarioId: 'S1.1 / S1.2',
+        optionRank: 1,
+        optionLabel: 'First Option',
+        possibility: 'Direct full-time job offer through active interview momentum',
+        scenarioId: 'S1.1',
         likelihood: 'High',
         howItWillHappen:
-          'Explain step-by-step how the cited triggers unfold (e.g., Saturn friction clears outdated duties first, then GATE_G1 + PAR Jupiter<->Mercury activates interviews, recruiter outreach, and formal offer signing).',
-        keyWindows: '2026-08-12..2026-08-22 (PD #56 Mercury)',
+          'Plain-English 2-4 sentence summary of how this path unfolds in real life—from initial recruiter outreach and interview shortlisting to final negotiation and written offer confirmation—with zero astrology jargon.',
+        keyWindows: '2026-08-14..2026-08-21 · 2026-09-02..2026-09-10',
+        timelineMilestones: [
+          {
+            dateWindow: '2026-08-14..2026-08-21',
+            phaseNote: 'Initial interview callbacks and shortlist momentum',
+          },
+          {
+            dateWindow: '2026-09-02..2026-09-10',
+            phaseNote: 'Final decision and written offer alignment',
+          },
+        ],
+      },
+      {
+        optionRank: 2,
+        optionLabel: 'Second Option',
+        possibility: 'Interim consulting or contract engagement before a permanent switch',
+        scenarioId: 'S1.4 / S1.2',
+        likelihood: 'Moderate',
+        howItWillHappen:
+          'Plain-English 2-4 sentence summary of this secondary path, explaining what kind of transitional role opens up and how it bridges into longer-term stability.',
+        keyWindows: '2026-10-05..2026-10-18',
+        timelineMilestones: [
+          {
+            dateWindow: '2026-10-05..2026-10-18',
+            phaseNote: 'Short-term advisory or transitional assignment opens',
+          },
+        ],
+      },
+      {
+        optionRank: 3,
+        optionLabel: 'Third Option',
+        possibility: 'Delayed closure if compensation or contract terms stall',
+        scenarioId: 'S1.1',
+        likelihood: 'Low',
+        howItWillHappen:
+          'Plain-English 2-3 sentence summary of the lower-likelihood delay scenario and how pacing negotiations resolves it.',
+        keyWindows: '2026-11-12..2026-11-24',
+        timelineMilestones: [
+          {
+            dateWindow: '2026-11-12..2026-11-24',
+            phaseNote: 'Negotiation slowdown requiring patience before signing',
+          },
+        ],
       },
     ],
     recommendedWindows: [
       {
-        pdLabel: 'PD #56 Mercury (2026-08-02..2027-01-13)',
+        eventNumber: 1,
         dateWindow: '2026-08-14..2026-08-21',
+        polarity: 'Breakthrough',
+        meaning:
+          'Plain-English description of what happens in this breakthrough window and the concrete action or shift it brings.',
+        pdLabel: 'PD #56 Mercury (2026-08-02..2027-01-13)',
         corridorId: 'VEN-SAT-CAR-S1.1',
         trigger: 'GATE_G1 + PAR Moon<->Jupiter',
-        meaning:
-          'What happens in this window AND how it unfolds practically from the cited trigger, lunar context, and corridor.',
       },
     ],
     caveatsAndScenarios:
-      'Key friction/caution dates, low-support scenarios, and alternative paths discovered across the full JSON ledger.',
+      'Key caution windows, low-support scenarios, and practical considerations across the full ledger.',
   };
 
   const userPromptParts = [

@@ -761,7 +761,7 @@ async function startServer() {
     }
   });
 
-  // Execute Layer 4/5: Per-Domain PD Event-Trigger Ledger across all PDs in the AD
+  // Execute Layer 4/5: Per-Domain PD Event-Trigger Ledger across single PD or all overlapping PDs
   // Saves standalone JSON file per domain: caches/<profile>/ledgers/<adKey>/<domainId>.json
   app.post('/api/profiles/:personId/execute/pd-ledger', async (req, res) => {
     try {
@@ -771,7 +771,7 @@ async function startServer() {
       const mdLord = String(body.mdLord || 'Venus');
       const adLord = String(body.adLord || 'Saturn');
       const domainId = String(body.domainId || 'career') as DomainId;
-      const pdScope = body.pdScope === 'all' ? 'all' : 'single';
+      const pdScope: 'single' | 'all' = body.pdScope === 'all' ? 'all' : 'single';
       const targetPdIndex = body.pdIndex ? Number(body.pdIndex) : null;
 
       const domainDef = LIFELINE_DOMAINS.find((d) => d.id === domainId);
@@ -812,7 +812,6 @@ async function startServer() {
         return;
       }
 
-      const expectedPds = getExpectedOverlappingPds(matchedAd, transitBundle.rawMerged);
       const existingLedger = readPdDomainLedger(
         bundle.profile.personId,
         modelProfile,
@@ -824,20 +823,20 @@ async function startServer() {
         (existingLedger?.pdsProcessed || []).map((p) => p.pdIndex)
       );
 
+      const expectedPds = getExpectedOverlappingPds(matchedAd, transitBundle.rawMerged);
       let pdsToRun: PdNode[] = [];
+
       if (pdScope === 'single') {
         const targetPd = targetPdIndex
           ? matchedAd.pds.find((p) => p.index === targetPdIndex)
-          : matchedAd.pds[0];
+          : expectedPds[0] || matchedAd.pds[0];
         if (!targetPd) {
           res.status(400).json({ error: 'Selected PD slice was not found inside this AD.' });
           return;
         }
         if (existingPdIndices.has(targetPd.index)) {
           res.status(409).json({
-            error: `PD #${targetPd.index} (${targetPd.pdLord}) inside "${domainDef.id}.json" has already been created on the ${
-              modelProfile === 'anthropic' ? 'Anthropic Claude' : 'Gemini'
-            } profile and is locked.`,
+            error: `PD #${targetPd.index} (${targetPd.pdLord}) inside "${domainDef.id}.json" has already been created on Gemini and is locked.`,
           });
           return;
         }
@@ -846,7 +845,7 @@ async function startServer() {
         const remainingPds = expectedPds.filter((p) => !existingPdIndices.has(p.index));
         if (remainingPds.length === 0) {
           res.status(409).json({
-            error: `PD Event Ledger "${domainDef.id}.json" for ${matchedMd.mdLord} > ${matchedAd.adLord} has already been created across all ${expectedPds.length} overlapping PDs and is locked.`,
+            error: `PD Event Ledger "${domainDef.id}.json" for ${matchedMd.mdLord} > ${matchedAd.adLord} has already completed all ${expectedPds.length} overlapping PDs on Gemini and is locked.`,
           });
           return;
         }
@@ -866,20 +865,19 @@ async function startServer() {
       let mergedTriggers: EventTriggerEntry[] = [];
 
       if (existingLedger) {
-        for (const p of existingLedger.pdsProcessed) processedMap.set(p.pdIndex, p);
-        mergedTriggers = existingLedger.triggers.filter(
-          (t) => !pdsToRun.some((p) => p.index === t.pdIndex)
-        );
+        for (const p of existingLedger.pdsProcessed) {
+          processedMap.set(p.pdIndex, p);
+        }
+        mergedTriggers = [...existingLedger.triggers];
       }
 
       const adMacroNoMoonSummary = transitBundle.noMoonMacro.slice(0, 10000);
-      let lastModelUsed = '';
+      let lastModelUsed = existingLedger?.modelUsed || '';
 
-      // Process PDs in small batches of 2 so single-domain execution remains fast and reliable
       for (let i = 0; i < pdsToRun.length; i += 2) {
-        const batch = pdsToRun.slice(i, i + 2);
+        const chunk = pdsToRun.slice(i, i + 2);
         const batchResults = await Promise.all(
-          batch.map(async (pdNode) => {
+          chunk.map(async (pdNode) => {
             const pdSlice = extractPdTransitSlice(
               transitBundle.rawMerged,
               pdNode.startDate,
@@ -955,7 +953,9 @@ async function startServer() {
               data.pdCapabilitySummary ||
               `Full natal & transit capability for ${pdNode.pdLord} PD in ${domainDef.name}.`,
           });
-          mergedTriggers.push(...normalizedTriggers);
+          mergedTriggers = mergedTriggers
+            .filter((t) => t.pdIndex !== pdNode.index)
+            .concat(normalizedTriggers);
         }
       }
 
@@ -981,7 +981,7 @@ async function startServer() {
         triggers: mergedTriggers,
       });
 
-      res.json({ ledger: savedLedger, pdsRunNow: pdsToRun.length });
+      res.json({ ledger: savedLedger });
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Domain Event Ledger generation failed.',
@@ -1156,21 +1156,22 @@ async function startServer() {
       const existingPdIndices = new Set(
         (existingLedger?.pdsProcessed || []).map((p) => p.pdIndex)
       );
+      const expectedPds = getExpectedOverlappingPds(matchedAd, transitBundle.rawMerged);
 
       const pdScope: 'single' | 'all' = body.pdScope === 'all' ? 'all' : 'single';
-      const targetPdIndex = body.pdIndex ? Number(body.pdIndex) : matchedAd.pds[0]?.index || 1;
+      const targetPdIndex = body.pdIndex ? Number(body.pdIndex) : expectedPds[0]?.index || 1;
       const adMacroNoMoonSummary = transitBundle.noMoonMacro.slice(0, 10000);
 
       if (pdScope === 'single') {
         const pdNode =
-          matchedAd.pds.find((p) => p.index === targetPdIndex) || matchedAd.pds[0];
+          matchedAd.pds.find((p) => p.index === targetPdIndex) || expectedPds[0] || matchedAd.pds[0];
         if (!pdNode) {
           res.status(400).json({ error: 'No PD slice found inside selected AD.' });
           return;
         }
         if (existingPdIndices.has(pdNode.index)) {
           res.status(409).json({
-            error: `PD #${pdNode.index} (${pdNode.pdLord}) inside "${domainDef.id}.json" has already been created and is locked.`,
+            error: `PD #${pdNode.index} (${pdNode.pdLord}) inside "${domainDef.id}.json" has already been created on Gemini and is locked.`,
             alreadyLocked: true,
           });
           return;
@@ -1212,18 +1213,17 @@ async function startServer() {
             domainId: domainDef.id,
             pdScope: 'single',
             pdCount: 1,
+            pdIndices: [pdNode.index],
             pdLabels: [`PD #${pdNode.index} ${pdNode.pdLord}`],
           },
         });
         return;
       }
 
-      // pdScope === 'all': Consolidated single-domain across remaining unlocked overlapping PDs
-      const expectedPds = getExpectedOverlappingPds(matchedAd, transitBundle.rawMerged);
       const pdsToInclude = expectedPds.filter((p) => !existingPdIndices.has(p.index));
       if (pdsToInclude.length === 0) {
         res.status(409).json({
-          error: `PD Event Ledger "${domainDef.id}.json" for ${matchedMd.mdLord} > ${matchedAd.adLord} has already been created across all ${expectedPds.length} overlapping PDs and is locked.`,
+          error: `PD Event Ledger "${domainDef.id}.json" for ${matchedMd.mdLord} > ${matchedAd.adLord} has already completed all ${expectedPds.length} overlapping PDs on Gemini and is locked. Consolidated Prompt / Fallback is disabled.`,
           alreadyLocked: true,
         });
         return;
@@ -1257,8 +1257,8 @@ async function startServer() {
         layer: 'PD',
         targetLabel:
           pdsToInclude.length < expectedPds.length
-            ? `${domainDef.id}.json · Remaining ${pdsToInclude.length} of ${expectedPds.length} Overlapping PDs in ${matchedMd.mdLord} > ${matchedAd.adLord}`
-            : `${domainDef.id}.json · All ${pdsToInclude.length} Overlapping PDs in ${matchedMd.mdLord} > ${matchedAd.adLord}`,
+            ? `${domainDef.id}.json · Remaining ${pdsToInclude.length} of ${expectedPds.length} PDs in ${matchedMd.mdLord} > ${matchedAd.adLord}`
+            : `${domainDef.id}.json · All ${expectedPds.length} Overlapping PDs in ${matchedMd.mdLord} > ${matchedAd.adLord}`,
         consolidatedPrompt,
         charCount: consolidatedPrompt.length,
         estimatedTokens: Math.ceil(consolidatedPrompt.length / 4),
@@ -1272,10 +1272,13 @@ async function startServer() {
           domainId: domainDef.id,
           pdScope: 'all',
           pdCount: pdsToInclude.length,
+          pdIndices: pdsToInclude.map((p) => p.index),
           pdLabels: pdsToInclude.map((p) => `PD #${p.index} ${p.pdLord}`),
         },
         difficultyNote:
-          'Multi-PD consolidated output requests 8–15 triggers per PD in one JSON response. If ChatGPT or Claude cuts off mid-JSON, switch Scope to "Single PD Slice" above and import one PD at a time—each slice merges cleanly into the same domain file.',
+          pdsToInclude.length > 1
+            ? `This consolidated PD prompt builds ${pdsToInclude.length} remaining PD slices (${pdsToInclude.map((p) => `#${p.index} ${p.pdLord}`).join(', ')}) for "${domainDef.id}.json" in a single run. If an external LLM truncates a long response, switch to "Single PD Slice" above.`
+            : undefined,
       });
     } catch (err) {
       res.status(400).json({
@@ -1620,6 +1623,12 @@ async function startServer() {
           (p) => p.index === Number(body.pdIndex || parsedRaw.pdIndex || 0)
         ) || matchedAd.pds[0];
 
+      const adKey = makeAdKey(matchedMd.mdLord, matchedAd.adLord);
+      const transitBundle = readTransitBundle(bundle.profile.personId, adKey);
+      const expectedPds = transitBundle
+        ? getExpectedOverlappingPds(matchedAd, transitBundle.rawMerged)
+        : matchedAd.pds;
+
       const existingLedger = readPdDomainLedger(
         bundle.profile.personId,
         modelProfile,
@@ -1631,16 +1640,6 @@ async function startServer() {
         (existingLedger?.pdsProcessed || []).map((p) => p.pdIndex)
       );
 
-      const adKeyForTransit = makeAdKey(matchedMd.mdLord, matchedAd.adLord);
-      const transitBundle =
-        readTransitBundle(bundle.profile.personId, adKeyForTransit) ||
-        (await ensureTransitBundleInBackground({
-          bundle,
-          mdLord: matchedMd.mdLord,
-          adLord: matchedAd.adLord,
-        }));
-      const expectedPds = getExpectedOverlappingPds(matchedAd, transitBundle.rawMerged);
-
       if (pdScope === 'single') {
         if (!fallbackPdNode) {
           res.status(400).json({ error: 'Selected PD slice was not found inside this AD.' });
@@ -1648,17 +1647,15 @@ async function startServer() {
         }
         if (existingPdIndices.has(fallbackPdNode.index)) {
           res.status(409).json({
-            error: `PD #${fallbackPdNode.index} (${fallbackPdNode.pdLord}) inside "${domainDef.id}.json" has already been created on the ${
-              modelProfile === 'anthropic' ? 'Anthropic Claude' : 'Gemini'
-            } profile and is locked.`,
+            error: `PD #${fallbackPdNode.index} (${fallbackPdNode.pdLord}) inside "${domainDef.id}.json" has already been created on Gemini and is locked.`,
           });
           return;
         }
       } else {
-        const remainingExpectedPds = expectedPds.filter((p) => !existingPdIndices.has(p.index));
-        if (remainingExpectedPds.length === 0) {
+        const remainingAllPds = expectedPds.filter((p) => !existingPdIndices.has(p.index));
+        if (remainingAllPds.length === 0) {
           res.status(409).json({
-            error: `PD Event Ledger "${domainDef.id}.json" for ${matchedMd.mdLord} > ${matchedAd.adLord} has already been created across all ${expectedPds.length} overlapping PDs and is locked.`,
+            error: `PD Event Ledger "${domainDef.id}.json" for ${matchedMd.mdLord} > ${matchedAd.adLord} has already completed all ${expectedPds.length} overlapping PDs on Gemini and is locked.`,
           });
           return;
         }
@@ -1681,16 +1678,12 @@ async function startServer() {
       }
 
       const capSummaryMap = new Map<number, string>();
-      const rawPdsProcessedIndices = new Set<number>();
       if (Array.isArray(parsedRaw.pdsProcessed)) {
         for (const pItem of parsedRaw.pdsProcessed) {
           const obj = (pItem || {}) as Record<string, unknown>;
           const idx = Number(obj.pdIndex);
-          if (Number.isFinite(idx)) {
-            rawPdsProcessedIndices.add(idx);
-            if (typeof obj.pdCapabilitySummary === 'string') {
-              capSummaryMap.set(idx, obj.pdCapabilitySummary);
-            }
+          if (Number.isFinite(idx) && typeof obj.pdCapabilitySummary === 'string') {
+            capSummaryMap.set(idx, obj.pdCapabilitySummary);
           }
         }
       }
@@ -1703,19 +1696,19 @@ async function startServer() {
 
       rawTriggers.forEach((rawT, idx) => {
         const t = (rawT || {}) as Record<string, unknown>;
-        const matchedNode =
-          (pdScope === 'single'
-            ? fallbackPdNode
-            : matchedAd.pds.find((p) => p.index === Number(t.pdIndex)) ||
-              matchedAd.pds.find(
-                (p) => p.pdLord.toLowerCase() === String(t.pdLord || '').toLowerCase()
-              ) ||
-              fallbackPdNode) || matchedAd.pds[0];
+        const rawIdx = Number(t.pdIndex);
+        const rawLord = String(t.pdLord || '').trim().toLowerCase();
 
-        const pdIdx = matchedNode?.index || Number(t.pdIndex) || 1;
+        const matchedNode =
+          (Number.isFinite(rawIdx) ? matchedAd.pds.find((p) => p.index === rawIdx) : undefined) ||
+          (rawLord ? matchedAd.pds.find((p) => p.pdLord.toLowerCase() === rawLord) : undefined) ||
+          fallbackPdNode;
+
+        const pdIdx = matchedNode?.index || rawIdx || 1;
         if (pdScope === 'all' && existingPdIndices.has(pdIdx)) {
           return;
         }
+
         const pdLordName = matchedNode?.pdLord || String(t.pdLord || 'Mercury');
         const pdSpan = matchedNode
           ? `${matchedNode.startDate}..${matchedNode.endDate}`
@@ -1752,26 +1745,19 @@ async function startServer() {
         });
       });
 
+      if (importedTriggers.length === 0) {
+        res.status(422).json({
+          error: 'All PDs in this pasted output are already created and locked in this domain ledger.',
+        });
+        return;
+      }
+
       const retainedTriggers = existingLedger
         ? existingLedger.triggers.filter((t) => !touchedPdIndices.has(t.pdIndex))
         : [];
       const mergedTriggers = [...retainedTriggers, ...importedTriggers];
 
-      const coveredPdIndices = new Set<number>(touchedPdIndices);
-      if (pdScope === 'all') {
-        for (const p of expectedPds) {
-          if (!existingPdIndices.has(p.index)) {
-            coveredPdIndices.add(p.index);
-          }
-        }
-        for (const idx of rawPdsProcessedIndices) {
-          if (!existingPdIndices.has(idx)) {
-            coveredPdIndices.add(idx);
-          }
-        }
-      }
-
-      for (const pdIdx of coveredPdIndices) {
+      for (const pdIdx of touchedPdIndices) {
         const pdNode = matchedAd.pds.find((p) => p.index === pdIdx);
         const countForPd = importedTriggers.filter((t) => t.pdIndex === pdIdx).length;
         processedMap.set(pdIdx, {
@@ -1807,7 +1793,6 @@ async function startServer() {
         triggers: mergedTriggers,
       });
 
-      const adKey = makeAdKey(matchedMd.mdLord, matchedAd.adLord);
       const filePath = `data/profiles/${bundle.profile.personId}/caches/${modelProfile}/ledgers/${adKey}/${savedLedger.fileName}`;
 
       res.json({
@@ -1816,7 +1801,7 @@ async function startServer() {
           ok: true,
           layer: 'PD',
           filePath,
-          summaryText: `PD Event Ledger "${savedLedger.fileName}" updated with ${importedTriggers.length} imported trigger(s) across ${touchedPdIndices.size} PD(s). Total in file: ${savedLedger.totalTriggers} triggers (${(savedLedger.bytes / 1024).toFixed(1)} KB).`,
+          summaryText: `PD Event Ledger "${savedLedger.fileName}" updated with ${importedTriggers.length} trigger(s) across ${touchedPdIndices.size} PD(s). Total in file: ${savedLedger.totalTriggers} triggers across ${pdsProcessed.length} PDs (${(savedLedger.bytes / 1024).toFixed(1)} KB).`,
           warnings: [],
           bytes: savedLedger.bytes,
         },
@@ -2103,27 +2088,155 @@ async function startServer() {
         userPrompt: built.userPrompt,
       });
 
-      const parsedAnswer = extractJsonObject<{
-        verdictSummary: string;
-        supportedInAd: boolean;
-        matchedDomainIds: string[];
-        matchedScenarioIds: string[];
+      const rawAnswer = extractJsonObject<{
+        verdictSummary?: string;
+        supportedInAd?: boolean;
+        matchedDomainIds?: string[];
+        matchedScenarioIds?: string[];
         possibilitiesAndHow?: Array<{
-          possibility: string;
-          scenarioId: string;
-          likelihood: string;
-          howItWillHappen: string;
-          keyWindows: string;
+          optionRank?: number;
+          optionLabel?: string;
+          possibility?: string;
+          scenarioId?: string;
+          likelihood?: string;
+          howItWillHappen?: string;
+          keyWindows?: string;
+          timelineMilestones?: Array<{
+            dateWindow?: string;
+            pdLabel?: string;
+            phaseNote?: string;
+          }>;
         }>;
-        recommendedWindows: Array<{
-          pdLabel: string;
-          dateWindow: string;
-          corridorId: string;
-          trigger: string;
-          meaning: string;
+        recommendedWindows?: Array<{
+          eventNumber?: number;
+          pdLabel?: string;
+          dateWindow?: string;
+          corridorId?: string;
+          trigger?: string;
+          polarity?: string;
+          meaning?: string;
         }>;
-        caveatsAndScenarios: string;
+        caveatsAndScenarios?: string;
       }>(qaResult.text);
+
+      const ordinalLabel = (index: number): string => {
+        const names = [
+          'First Option',
+          'Second Option',
+          'Third Option',
+          'Fourth Option',
+          'Fifth Option',
+          'Sixth Option',
+        ];
+        return names[index] || `Option ${index + 1}`;
+      };
+
+      const likelihoodRank = (raw: string): number => {
+        const v = raw.trim().toLowerCase();
+        if (/\b(very\s+high|high|strong|primary)\b/.test(v)) return 0;
+        if (/\b(moderate|medium|secondary|mixed)\b/.test(v)) return 1;
+        return 2;
+      };
+
+      const inferPolarityFromLedger = (dateWin: string, triggerText: string, meaningText: string): string => {
+        const match = triggersToScan.find(
+          (t) =>
+            (dateWin && t.dateWindow === dateWin) ||
+            (triggerText && t.primaryTrigger.toLowerCase() === triggerText.toLowerCase())
+        );
+        if (match?.polarity) return match.polarity;
+        const combined = `${triggerText} ${meaningText}`.toLowerCase();
+        if (/\bbreakthrough\b/.test(combined)) return 'Breakthrough';
+        if (/\b(caution|friction|delay|risk|conflict)\b/.test(combined)) return 'Caution';
+        return 'Supportive';
+      };
+
+      const rawWindows = Array.isArray(rawAnswer.recommendedWindows)
+        ? rawAnswer.recommendedWindows.map((w) => {
+            const dateWindow = String(w?.dateWindow || '').trim();
+            const trigger = String(w?.trigger || '').trim();
+            const meaning = String(w?.meaning || '').trim();
+            const rawPol = String(w?.polarity || '').trim();
+            const polarity =
+              rawPol === 'Breakthrough' ||
+              rawPol === 'Supportive' ||
+              rawPol === 'Mixed' ||
+              rawPol === 'Caution' ||
+              rawPol === 'Friction'
+                ? rawPol
+                : inferPolarityFromLedger(dateWindow, trigger, meaning);
+            return {
+              pdLabel: String(w?.pdLabel || '').trim() || 'Routed PD',
+              dateWindow,
+              corridorId: String(w?.corridorId || '').trim(),
+              trigger,
+              polarity,
+              meaning,
+            };
+          })
+        : [];
+
+      const sortedWindows = [...rawWindows]
+        .sort((a, b) => a.dateWindow.localeCompare(b.dateWindow))
+        .map((w, idx) => ({
+          eventNumber: idx + 1,
+          ...w,
+        }));
+
+      const rawOptions = Array.isArray(rawAnswer.possibilitiesAndHow)
+        ? rawAnswer.possibilitiesAndHow
+        : [];
+
+      const mappedOptions = rawOptions.map((item, idx) => {
+        const cleanedKeyWindows = String(item?.keyWindows || '')
+          .replace(/\(\s*PD\s*#\d+[^)]*\)/gi, '')
+          .replace(/\s{2,}/g, ' ')
+          .trim();
+        const milestones = Array.isArray(item?.timelineMilestones)
+          ? item.timelineMilestones
+              .filter((m) => m && (m.dateWindow || m.phaseNote))
+              .map((m) => ({
+                dateWindow: String(m.dateWindow || '').trim(),
+                pdLabel: '',
+                phaseNote: String(m.phaseNote || '').trim(),
+              }))
+          : [];
+        return {
+          originalIdx: idx,
+          possibility: String(item?.possibility || '').trim() || ordinalLabel(idx),
+          scenarioId: String(item?.scenarioId || '').trim() || 'General',
+          likelihood: String(item?.likelihood || '').trim() || 'Moderate',
+          howItWillHappen: String(item?.howItWillHappen || '').trim(),
+          keyWindows: cleanedKeyWindows,
+          timelineMilestones: milestones,
+        };
+      });
+
+      const normalizedOptions = mappedOptions
+        .sort(
+          (a, b) =>
+            likelihoodRank(a.likelihood) - likelihoodRank(b.likelihood) ||
+            a.originalIdx - b.originalIdx
+        )
+        .map(({ originalIdx: _ignored, ...rest }, sortedIdx) => ({
+          optionRank: sortedIdx + 1,
+          optionLabel: ordinalLabel(sortedIdx),
+          ...rest,
+        }));
+
+      const parsedAnswer = {
+        verdictSummary: String(rawAnswer.verdictSummary || '').trim(),
+        supportedInAd: Boolean(rawAnswer.supportedInAd),
+        matchedDomainIds: Array.isArray(rawAnswer.matchedDomainIds)
+          ? rawAnswer.matchedDomainIds.map(String)
+          : Array.from(new Set(loadedLedgers.map((l) => l.domainId))),
+        matchedScenarioIds: Array.isArray(rawAnswer.matchedScenarioIds)
+          ? rawAnswer.matchedScenarioIds.map(String)
+          : [],
+        possibilitiesAndHow: normalizedOptions,
+        recommendedWindows: sortedWindows,
+        caveatsAndScenarios: String(rawAnswer.caveatsAndScenarios || '').trim(),
+      };
 
       res.json({
         answer: parsedAnswer,

@@ -225,8 +225,8 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
   );
 
   const expectedPdIndicesForAd = useMemo(() => {
-    const fromMap = caches?.overlappingPdMap?.[adKey];
-    if (fromMap && fromMap.length > 0) return fromMap;
+    const mapped = caches?.overlappingPdMap?.[adKey];
+    if (mapped && mapped.length > 0) return mapped;
     return (selectedAdObj?.pds || []).map((p) => p.index);
   }, [caches, adKey, selectedAdObj]);
 
@@ -241,13 +241,10 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
 
   const isDomainLocked = useCallback(
     (domId: DomainId) => {
-      const saved = findDomainLedger(activeBucket, domId);
-      if (!saved || saved.pdsProcessed.length === 0) return false;
-      const processedSet = new Set(saved.pdsProcessed.map((p) => p.pdIndex));
-      if (expectedPdIndicesForAd.length === 0) return true;
-      return expectedPdIndicesForAd.every((idx) => processedSet.has(idx));
+      if (expectedPdIndicesForAd.length === 0) return false;
+      return expectedPdIndicesForAd.every((idx) => isSinglePdLockedInDomain(domId, idx));
     },
-    [activeBucket, expectedPdIndicesForAd, findDomainLedger]
+    [expectedPdIndicesForAd, isSinglePdLockedInDomain]
   );
 
   const selectedPdCompletedDomainCount = useMemo(
@@ -261,6 +258,7 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
     [isDomainLocked]
   );
   const allSevenDomainsLocked = lockedDomainCount === LIFELINE_DOMAINS.length;
+
   const modalTargetLocked =
     (fallbackLayer === 'MD' && Boolean(currentMdCache)) ||
     (fallbackLayer === 'AD' && Boolean(currentAdCache)) ||
@@ -488,7 +486,8 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
 
   function openFallbackModal(
     layer: 'MD' | 'AD' | 'PD',
-    domainOverride?: DomainId
+    domainOverride?: DomainId,
+    scopeOverride?: 'single' | 'all'
   ) {
     if (layer === 'MD' && currentMdCache) {
       setError(
@@ -502,31 +501,55 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
       );
       return;
     }
+
+    const desiredScope: 'single' | 'all' = scopeOverride || 'single';
+
     if (layer === 'PD') {
-      if (domainOverride && isSinglePdLockedInDomain(domainOverride, selectedPdIndex)) {
-        setError(
-          `PD #${selectedPdIndex} (${selectedPdObj?.pdLord || ''}) inside "${domainOverride}.json" has already been created on ${profileLabel} and is locked.`
-        );
-        return;
-      }
-      if (!domainOverride && allDomainsSinglePdLocked) {
-        setError(
-          `All 7 PD Event Ledgers already contain PD #${selectedPdIndex} (${selectedPdObj?.pdLord || ''}) on ${profileLabel} and are locked. Select the next PD to continue.`
-        );
-        return;
+      if (domainOverride) {
+        if (desiredScope === 'all' && isDomainLocked(domainOverride)) {
+          setError(
+            `PD Event Ledger "${domainOverride}.json" has already completed all overlapping PDs on ${profileLabel} and is locked.`
+          );
+          return;
+        }
+        if (
+          desiredScope === 'single' &&
+          isSinglePdLockedInDomain(domainOverride, selectedPdIndex)
+        ) {
+          setError(
+            `PD #${selectedPdIndex} (${selectedPdObj?.pdLord || ''}) inside "${domainOverride}.json" has already been created on ${profileLabel} and is locked.`
+          );
+          return;
+        }
+      } else {
+        if (desiredScope === 'single' && allDomainsSinglePdLocked) {
+          setError(
+            `All 7 PD Event Ledgers already contain PD #${selectedPdIndex} (${selectedPdObj?.pdLord || ''}) on ${profileLabel} and are locked.`
+          );
+          return;
+        }
+        if (desiredScope === 'all' && allSevenDomainsLocked) {
+          setError(
+            `All 7 PD Event Ledgers for ${mdLord} > ${adLord} have already completed all overlapping PDs on ${profileLabel} and are locked.`
+          );
+          return;
+        }
       }
     }
 
     const dom =
       domainOverride ||
       (layer === 'PD'
-        ? LIFELINE_DOMAINS.find((d) => !isSinglePdLockedInDomain(d.id, selectedPdIndex))?.id ||
-          activeDomainId
+        ? desiredScope === 'all'
+          ? LIFELINE_DOMAINS.find((d) => !isDomainLocked(d.id))?.id || activeDomainId
+          : LIFELINE_DOMAINS.find((d) => !isSinglePdLockedInDomain(d.id, selectedPdIndex))?.id ||
+            activeDomainId
         : activeDomainId);
+
     const targetPdIdx = selectedPdIndex || selectedAdObj?.pds[0]?.index || 1;
     setFallbackLayer(layer);
     setFallbackDomainId(dom);
-    setFallbackPdScope('single');
+    setFallbackPdScope(desiredScope);
     setFallbackPdIndex(targetPdIdx);
     setFallbackPastedOutput('');
     setFallbackError(null);
@@ -536,7 +559,7 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
     fetchFallbackPrompt({
       layer,
       domainId: dom,
-      pdScope: 'single',
+      pdScope: desiredScope,
       pdIndex: targetPdIdx,
     });
   }
@@ -875,10 +898,9 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
         <div className="font-mono tabular-nums text-[#57534E]">
           {profileLabel}:{' '}
           <span className="text-[#1C1917]">
-            MD {currentMdCache ? 'Locked ✓' : 'Open'} (No-Moon) · AD{' '}
-            {currentAdCache ? 'Locked ✓' : 'Open'} (No-Moon) · PD #{selectedPdIndex}{' '}
-            {selectedPdObj?.pdLord || ''}: {selectedPdCompletedDomainCount}/7
-            {allDomainsSinglePdLocked ? ' Locked ✓' : ''} (Moon ✓)
+            MD {currentMdCache ? 'Locked ✓' : 'Open'} · AD{' '}
+            {currentAdCache ? 'Locked ✓' : 'Open'} · PD #{selectedPdIndex}:{' '}
+            {selectedPdCompletedDomainCount}/7 · All-PD Domains: {lockedDomainCount}/7
           </span>
         </div>
       </div>
@@ -1260,22 +1282,18 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
         </section>
       </div>
 
-      {/* Step 3: PD Cache -> Creates the 7 Event Ledgers (Moon Included, Requires Locked MD + AD) */}
+      {/* Step 3: PD Cache -> PD-by-PD 7 Domain Event Ledgers */}
       <section className="border border-[#E5DFD3] rounded-lg bg-[#FBF9F5] p-6 space-y-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between border-b border-[#E5DFD3] pb-4">
           <div className="space-y-1.5">
             <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[#9A3412]">
-              Step 3 · PD Cache → Generates Event Ledgers (Moon Included)
+              Step 3 · PD Cache → PD-by-PD 7 Domain Event Ledgers (Moon Included)
             </span>
             <h2 className="font-serif text-xl font-semibold text-[#1C1917]">
-              PD Event Ledgers (7 Standalone Domains for {mdLord} &gt; {adLord})
+              PD Event Ledgers (All 7 Domains for {mdLord} &gt; {adLord})
             </h2>
             <p className="text-xs text-[#57534E] max-w-2xl">
-              PD Cache restores full Moon transits (Tara Bala, Chandra Bala, PAR Moon exchanges,
-              G1–G3 Gates) and creates the 7 actionable Event Ledgers (
-              <span className="font-mono text-[#1C1917]">career.json</span>,{' '}
-              <span className="font-mono text-[#1C1917]">relationships.json</span>,{' '}
-              <span className="font-mono text-[#1C1917]">finance.json</span>, etc.). Prerequisites:{' '}
+              Prerequisites:{' '}
               <strong className={currentMdCache ? 'text-[#14532D]' : 'text-[#9A3412]'}>
                 {mdLord} MD Cache {currentMdCache ? '✓' : 'Required'}
               </strong>{' '}
@@ -1285,13 +1303,15 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
               </strong>{' '}
               ·{' '}
               <strong className={currentTransit ? 'text-[#14532D]' : 'text-[#1E3A8A]'}>
-                Full Moon Transits {currentTransit ? '✓' : '(Auto in Background)'}
+                Transits {currentTransit ? `${currentTransit.monthsFound.length} mo ✓` : '(Auto in Background)'}
               </strong>
+              . Select a Pratyantardasha (PD) below to create or append its events into each domain
+              ledger.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-end gap-3 shrink-0">
-            <div className="space-y-1 min-w-[280px]">
+          <div className="flex flex-wrap items-end gap-2.5 shrink-0">
+            <div className="space-y-1 min-w-[260px]">
               <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
                 Pratyantardasha (PD) to Run (PD by PD)
               </label>
@@ -1304,16 +1324,10 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                   const doneCount = LIFELINE_DOMAINS.filter((d) =>
                     isSinglePdLockedInDomain(d.id, p.index)
                   ).length;
-                  const overlaps = expectedPdIndicesForAd.includes(p.index);
                   return (
                     <option key={p.index} value={p.index}>
-                      PD #{p.index}: {p.pdLord} ({p.startDate}..{p.endDate}) —{' '}
-                      {doneCount === 7
-                        ? '7/7 Locked ✓'
-                        : doneCount > 0
-                          ? `${doneCount}/7 Done`
-                          : 'Pending'}
-                      {!overlaps && currentTransit ? ' · No sample transits' : ''}
+                      PD #{p.index}: {p.pdLord} ({p.startDate}..{p.endDate}) — {doneCount}/7
+                      {doneCount === 7 ? ' Complete ✓' : ''}
                     </option>
                   );
                 })}
@@ -1333,34 +1347,36 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
               {allDomainsSinglePdLocked ? (
                 <>
                   <Lock className="w-3.5 h-3.5" />
-                  PD #{selectedPdIndex} ({selectedPdObj?.pdLord || ''}) Locked Across All 7
+                  PD #{selectedPdIndex} Locked (7/7)
                 </>
               ) : (
                 <>
                   <ArrowRight className="w-3.5 h-3.5" />
-                  {busyStep === 'pd' && batchProgressText
-                    ? `Updating 7 Ledgers for PD #${selectedPdIndex}...`
-                    : selectedPdCompletedDomainCount > 0
-                      ? `Update Remaining ${LIFELINE_DOMAINS.length - selectedPdCompletedDomainCount}/7 for PD #${selectedPdIndex} (${selectedPdObj?.pdLord || ''})`
-                      : `Generate All 7 Ledgers for PD #${selectedPdIndex} (${selectedPdObj?.pdLord || ''}) · ${profileLabel}`}
+                  {selectedPdCompletedDomainCount > 0
+                    ? `Append Remaining (${LIFELINE_DOMAINS.length - selectedPdCompletedDomainCount}/7) for PD #${selectedPdIndex}`
+                    : `Generate All 7 Ledgers for PD #${selectedPdIndex}`}
                 </>
               )}
             </button>
 
             <button
               type="button"
-              disabled={busyStep !== null || !canGeneratePdLedgers || allDomainsSinglePdLocked}
-              onClick={() => openFallbackModal('PD')}
+              disabled={
+                busyStep !== null ||
+                !canGeneratePdLedgers ||
+                (allDomainsSinglePdLocked && allSevenDomainsLocked)
+              }
+              onClick={() => openFallbackModal('PD', undefined, 'single')}
               className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
-                allDomainsSinglePdLocked
+                allDomainsSinglePdLocked && allSevenDomainsLocked
                   ? 'border-[#14532D]/30 bg-[#14532D]/10 text-[#14532D] cursor-not-allowed opacity-75'
                   : 'border-[#D6CEBE] bg-[#FBF9F5] text-[#1E3A8A] hover:bg-[#EBE5D8] disabled:opacity-50 disabled:cursor-not-allowed'
               }`}
             >
-              {allDomainsSinglePdLocked ? (
+              {allDomainsSinglePdLocked && allSevenDomainsLocked ? (
                 <>
                   <Lock className="w-3.5 h-3.5" />
-                  PD #{selectedPdIndex} Fallback Locked
+                  PD Fallback Locked
                 </>
               ) : (
                 <>
@@ -1373,46 +1389,48 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
         </div>
 
         {/* Active PD-by-PD Append Strip */}
-        <div className="rounded-md border border-[#E5DFD3] bg-[#F3EFE6]/55 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[#57534E]">
-            <span className="font-semibold text-[#1C1917]">
-              PD-by-PD Sequence ({mdLord} &gt; {adLord}):
-            </span>
-            {(selectedAdObj?.pds || []).map((p) => {
-              const doneCount = LIFELINE_DOMAINS.filter((d) =>
-                isSinglePdLockedInDomain(d.id, p.index)
-              ).length;
-              const isSelected = p.index === selectedPdIndex;
-              return (
-                <button
-                  key={p.index}
-                  type="button"
-                  onClick={() => setSelectedPdIndex(p.index)}
-                  className={`transition-colors ${
-                    isSelected
-                      ? 'text-[#9A3412] font-semibold underline'
-                      : doneCount === 7
-                        ? 'text-[#14532D] hover:underline'
-                        : 'text-[#57534E] hover:text-[#1C1917]'
-                  }`}
-                >
-                  #{p.index} {p.pdLord} ({doneCount}/7)
-                </button>
-              );
-            })}
+        {selectedPdObj && (
+          <div className="rounded-md border border-[#E5DFD3] bg-[#F3EFE6]/55 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+            <div className="text-[#1C1917]">
+              Active PD: <strong className="text-[#9A3412]">PD #{selectedPdObj.index} {selectedPdObj.pdLord}</strong>{' '}
+              <span className="text-[#57534E]">
+                ({selectedPdObj.startDate}..{selectedPdObj.endDate} · {selectedPdObj.days}d)
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#57534E]">
+              <span>PD-by-PD Sequence:</span>
+              {(selectedAdObj?.pds || []).map((p) => {
+                const doneCount = LIFELINE_DOMAINS.filter((d) =>
+                  isSinglePdLockedInDomain(d.id, p.index)
+                ).length;
+                const isSelected = p.index === selectedPdIndex;
+                return (
+                  <button
+                    key={p.index}
+                    type="button"
+                    onClick={() => setSelectedPdIndex(p.index)}
+                    className={`transition-colors ${
+                      isSelected
+                        ? 'text-[#9A3412] font-semibold underline'
+                        : doneCount === 7
+                          ? 'text-[#14532D] hover:underline'
+                          : 'text-[#57534E] hover:text-[#1C1917]'
+                    }`}
+                  >
+                    #{p.index} {p.pdLord} ({doneCount}/7)
+                  </button>
+                );
+              })}
+            </div>
           </div>
-          <span className="text-[#57534E]">
-            1 JSON file per domain · Appends each PD
-          </span>
-        </div>
+        )}
 
-        {/* 7 Domain Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
           {LIFELINE_DOMAINS.map((dom) => {
             const saved = findDomainLedger(activeBucket, dom.id);
-            const pdLocked = isSinglePdLockedInDomain(dom.id, selectedPdIndex);
+            const singlePdDone = isSinglePdLockedInDomain(dom.id, selectedPdIndex);
+            const domainComplete = isDomainLocked(dom.id);
             const isActiveDom = activeDomainId === dom.id;
-            const processedCount = saved?.pdsProcessed.length || 0;
             return (
               <div
                 key={dom.id}
@@ -1429,45 +1447,41 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                     </div>
                     <h3 className="text-sm font-semibold text-[#1C1917]">{dom.shortLabel}</h3>
                   </div>
-                  {pdLocked ? (
+                  {domainComplete ? (
                     <Lock className="w-4 h-4 text-[#14532D] shrink-0" />
-                  ) : saved ? (
+                  ) : singlePdDone ? (
                     <Check className="w-4 h-4 text-[#1E3A8A] shrink-0" />
                   ) : null}
                 </div>
 
-                <div className="font-mono text-[11px] tabular-nums text-[#57534E] space-y-1">
+                <div className="font-mono text-[11px] tabular-nums text-[#57534E] space-y-0.5">
                   <div>
                     {saved
-                      ? `${saved.totalTriggers} events · ${(saved.bytes / 1024).toFixed(1)} KB · ${processedCount}/${selectedAdObj?.pds.length || 9} PDs`
-                      : `${dom.scenarios.length} scenarios · Empty`}
+                      ? `${saved.totalTriggers} events · ${(saved.bytes / 1024).toFixed(1)} KB · ${saved.pdsProcessed.length} PD(s)`
+                      : `${dom.scenarios.length} scenarios · 0 PDs`}
                   </div>
-                  <div
-                    className={`text-[11px] font-medium ${
-                      pdLocked ? 'text-[#14532D]' : 'text-[#9A3412]'
-                    }`}
-                  >
+                  <div className={singlePdDone ? 'text-[#14532D]' : 'text-[#9A3412]'}>
                     PD #{selectedPdIndex} ({selectedPdObj?.pdLord || ''}):{' '}
-                    {pdLocked ? 'Locked ✓' : 'Pending'}
+                    {singlePdDone ? 'Created ✓' : 'Not Run Yet'}
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between gap-2 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      disabled={busyStep !== null || !canGeneratePdLedgers || pdLocked}
+                      disabled={busyStep !== null || !canGeneratePdLedgers || singlePdDone}
                       onClick={() => handleRunSingleDomainLedger(dom.id)}
                       className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                        pdLocked
+                        singlePdDone
                           ? 'border-[#14532D]/30 bg-[#14532D]/10 text-[#14532D] cursor-not-allowed opacity-80'
                           : 'border-[#D6CEBE] bg-[#FBF9F5] text-[#1C1917] hover:bg-[#EBE5D8] disabled:opacity-45 disabled:cursor-not-allowed'
                       }`}
                     >
-                      {pdLocked ? (
+                      {singlePdDone ? (
                         <>
                           <Lock className="w-3 h-3" />
-                          Locked
+                          PD #{selectedPdIndex} ✓
                         </>
                       ) : saved ? (
                         `Append PD #${selectedPdIndex}`
@@ -1477,15 +1491,15 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      disabled={busyStep !== null || !canGeneratePdLedgers || pdLocked}
-                      onClick={() => openFallbackModal('PD', dom.id)}
+                      disabled={busyStep !== null || !canGeneratePdLedgers || domainComplete}
+                      onClick={() => openFallbackModal('PD', dom.id, 'single')}
                       className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
-                        pdLocked
+                        domainComplete
                           ? 'border-[#14532D]/30 bg-[#14532D]/10 text-[#14532D] cursor-not-allowed opacity-80'
                           : 'border-[#D6CEBE] bg-[#FBF9F5] text-[#1E3A8A] hover:bg-[#EBE5D8] disabled:opacity-45 disabled:cursor-not-allowed'
                       }`}
                     >
-                      {pdLocked ? 'Locked' : 'Fallback'}
+                      {domainComplete ? 'Locked' : 'Fallback'}
                     </button>
                   </div>
                   <button
@@ -2154,18 +2168,15 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                         className="w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1.5 text-xs font-medium text-[#1C1917]"
                       >
                         {LIFELINE_DOMAINS.map((d) => {
+                          const saved = findDomainLedger(activeBucket, d.id);
                           const locked =
                             fallbackPdScope === 'all'
                               ? isDomainLocked(d.id)
                               : isSinglePdLockedInDomain(d.id, fallbackPdIndex);
                           return (
                             <option key={d.id} value={d.id} disabled={locked}>
-                              {d.id}.json — {d.shortLabel}
-                              {locked
-                                ? fallbackPdScope === 'all'
-                                  ? ' (All PDs Locked ✓)'
-                                  : ` (PD #${fallbackPdIndex} Locked ✓)`
-                                : ''}
+                              {d.id}.json — {d.shortLabel} ({saved?.pdsProcessed.length || 0} PDs)
+                              {locked ? ' — Locked ✓' : ''}
                             </option>
                           );
                         })}
@@ -2179,7 +2190,7 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                       <select
                         value={fallbackPdScope}
                         onChange={(e) => {
-                          const nextScope = e.target.value as 'single' | 'all';
+                          const nextScope = e.target.value === 'all' ? 'all' : 'single';
                           setFallbackPdScope(nextScope);
                           setFallbackVerification(null);
                           fetchFallbackPrompt({
@@ -2236,7 +2247,7 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
                   <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px] font-mono">
                     <span className="text-[#57534E] mr-1">
                       {fallbackPdScope === 'all'
-                        ? `All PDs across 7 Ledgers:`
+                        ? `All ${expectedPdIndicesForAd.length} PDs across 7 Ledgers:`
                         : `PD #${fallbackPdIndex} across 7 Ledgers:`}
                     </span>
                     {LIFELINE_DOMAINS.map((d) => {
