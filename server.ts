@@ -65,7 +65,7 @@ import {
   stripMoonFromTransitDump,
 } from './server/transitProcessor.ts';
 
-const PORT = Number(process.env.APP_PORT || process.env.PORT || 3000);
+const PORT = Number(process.env.APP_PORT || process.env.PORT || 7001);
 const VALID_DOMAIN_IDS = new Set<DomainId>(LIFELINE_DOMAINS.map((d) => d.id));
 const inFlightTransitEnsures = new Map<
   string,

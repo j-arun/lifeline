@@ -35,7 +35,9 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
     personId.trim() || 'NV1-XMHEB8'
   );
   const isSelfPortConflict =
-    (resolvedPreviewUrl.includes('localhost:3000/api/natal/') ||
+    (resolvedPreviewUrl.includes('localhost:7001/api/natal/') ||
+      resolvedPreviewUrl.includes('127.0.0.1:7001/api/natal/') ||
+      resolvedPreviewUrl.includes('localhost:3000/api/natal/') ||
       resolvedPreviewUrl.includes('127.0.0.1:3000/api/natal/')) &&
     sourceMode === 'rest';
 
@@ -170,7 +172,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                 <p className="font-mono text-[#1C1917] break-all">{resolvedPreviewUrl}</p>
                 {isSelfPortConflict && (
                   <p className="text-[#9A3412] leading-relaxed">
-                    Port 3000 is serving Lifeline itself. Point Settings to your external REST host,
+                    That port is serving Lifeline itself. Point Settings to your external REST host,
                     or use Sample NV1-XMHEB8 / Paste NATAL_V1.
                   </p>
                 )}
