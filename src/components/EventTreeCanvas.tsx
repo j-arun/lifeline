@@ -56,35 +56,32 @@ function createStageDialTexture(maxAnisotropy: number): THREE.CanvasTexture {
   const cx = size / 2;
   const cy = size / 2;
 
-  // Subtle concentric rings
   const rings = [470, 410, 320, 220, 120];
   rings.forEach((r, idx) => {
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.strokeStyle = idx === 0 ? 'rgba(154, 52, 18, 0.35)' : 'rgba(87, 83, 78, 0.18)';
-    ctx.lineWidth = idx === 0 ? 3 : 1.5;
+    ctx.strokeStyle = idx === 0 ? 'rgba(154, 52, 18, 0.42)' : 'rgba(87, 83, 78, 0.22)';
+    ctx.lineWidth = idx === 0 ? 3.5 : 1.5;
     ctx.stroke();
   });
 
-  // 12 zodiacal radial spokes
   for (let i = 0; i < 12; i++) {
     const angle = (i / 12) * Math.PI * 2;
     ctx.beginPath();
     ctx.moveTo(cx + Math.cos(angle) * 120, cy + Math.sin(angle) * 120);
     ctx.lineTo(cx + Math.cos(angle) * 470, cy + Math.sin(angle) * 470);
-    ctx.strokeStyle = 'rgba(87, 83, 78, 0.14)';
+    ctx.strokeStyle = 'rgba(87, 83, 78, 0.16)';
     ctx.lineWidth = 1.5;
     ctx.stroke();
   }
 
-  // Degree ticks
   for (let i = 0; i < 72; i++) {
     const angle = (i / 72) * Math.PI * 2;
-    const inner = i % 6 === 0 ? 445 : 458;
+    const inner = i % 6 === 0 ? 444 : 458;
     ctx.beginPath();
     ctx.moveTo(cx + Math.cos(angle) * inner, cy + Math.sin(angle) * inner);
     ctx.lineTo(cx + Math.cos(angle) * 470, cy + Math.sin(angle) * 470);
-    ctx.strokeStyle = 'rgba(28, 25, 23, 0.28)';
+    ctx.strokeStyle = 'rgba(28, 25, 23, 0.30)';
     ctx.lineWidth = i % 6 === 0 ? 2 : 1;
     ctx.stroke();
   }
@@ -103,8 +100,8 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
   const grad = ctx.createRadialGradient(size / 2, size / 2, 12, size / 2, size / 2, size / 2);
-  grad.addColorStop(0, 'rgba(28, 25, 23, 0.34)');
-  grad.addColorStop(0.55, 'rgba(28, 25, 23, 0.12)');
+  grad.addColorStop(0, 'rgba(28, 25, 23, 0.32)');
+  grad.addColorStop(0.55, 'rgba(28, 25, 23, 0.11)');
   grad.addColorStop(1, 'rgba(28, 25, 23, 0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
@@ -140,8 +137,8 @@ function createNodePlaqueTexture(
   maxAnisotropy: number,
   isSelected: boolean
 ): THREE.CanvasTexture {
-  const w = 512;
-  const h = 152;
+  const w = 640;
+  const h = 196;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
@@ -150,50 +147,55 @@ function createNodePlaqueTexture(
 
   const palette =
     node.sentiment === 'positive'
-      ? { border: '#15803D', badgeBg: '#16A34A', text: '#14532D', icon: '✓' }
+      ? { border: '#15803D', badgeBg: '#16A34A', softBg: '#F0FDF4', text: '#166534', icon: '✓' }
       : node.sentiment === 'caution'
-        ? { border: '#B91C1C', badgeBg: '#DC2626', text: '#991B1B', icon: '!' }
-        : { border: '#B45309', badgeBg: '#D97706', text: '#92400E', icon: '◆' };
+        ? { border: '#B91C1C', badgeBg: '#DC2626', softBg: '#FEF2F2', text: '#991B1B', icon: '!' }
+        : { border: '#B45309', badgeBg: '#D97706', softBg: '#FFFBEB', text: '#92400E', icon: '◆' };
 
-  // Card background
-  roundRectPath(ctx, 8, 8, w - 16, h - 16, 18);
-  ctx.fillStyle = isSelected ? '#FFFDF8' : 'rgba(251, 249, 245, 0.96)';
+  // Solid crisp card surface
+  roundRectPath(ctx, 10, 10, w - 20, h - 20, 22);
+  ctx.fillStyle = isSelected ? '#FFFFFF' : '#FBF9F5';
   ctx.fill();
-  ctx.lineWidth = isSelected ? 6 : 3;
+  ctx.lineWidth = isSelected ? 7 : 4;
   ctx.strokeStyle = isSelected ? '#1C1917' : palette.border;
   ctx.stroke();
 
-  // Small status icon circle on the left (Green / Yellow / Red)
+  // Tinted left accent strip
+  roundRectPath(ctx, 14, 14, 104, h - 28, 18);
+  ctx.fillStyle = palette.softBg;
+  ctx.fill();
+
+  // Vivid Status Icon Circle (Green / Yellow / Red)
   ctx.beginPath();
-  ctx.arc(54, h / 2, 26, 0, Math.PI * 2);
+  ctx.arc(66, h / 2, 34, 0, Math.PI * 2);
   ctx.fillStyle = palette.badgeBg;
   ctx.fill();
 
   ctx.fillStyle = '#FFFFFF';
-  ctx.font = 'bold 30px "Plus Jakarta Sans", sans-serif';
+  ctx.font = 'bold 38px "Plus Jakarta Sans", system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(palette.icon, 54, h / 2 + 1);
+  ctx.fillText(palette.icon, 66, h / 2 + 2);
 
-  // Precise tree note text
+  // Precise Tree Note (Main Headline)
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
   ctx.fillStyle = '#1C1917';
-  ctx.font = '700 25px "Plus Jakarta Sans", sans-serif';
-  const note = node.treeNote.length > 32 ? node.treeNote.slice(0, 31) + '…' : node.treeNote;
-  ctx.fillText(note, 96, 62);
+  ctx.font = '700 32px "Plus Jakarta Sans", system-ui, sans-serif';
+  const note = node.treeNote.length > 30 ? node.treeNote.slice(0, 29) + '…' : node.treeNote;
+  ctx.fillText(note, 134, 72);
 
-  // Sub-line: PD label · Month · Domain
+  // Sub-line: PD Label + Month
   ctx.fillStyle = palette.text;
-  ctx.font = '600 19px "JetBrains Mono", monospace';
-  const sub = `${node.pdLabel} · ${node.monthLabel} · ${node.domainShortLabel}`;
-  ctx.fillText(sub.length > 40 ? sub.slice(0, 39) + '…' : sub, 96, 98);
+  ctx.font = '700 23px "JetBrains Mono", monospace';
+  const sub = `${node.pdLabel} · ${node.monthLabel}`;
+  ctx.fillText(sub.length > 36 ? sub.slice(0, 35) + '…' : sub, 134, 118);
 
-  // Polarity + Trigger short
+  // Polarity + Scenario + Date Window
   ctx.fillStyle = '#57534E';
-  ctx.font = '500 17px "JetBrains Mono", monospace';
+  ctx.font = '600 20px "JetBrains Mono", monospace';
   const line3 = `${node.polarity} · ${node.scenarioId} · ${node.dateWindow}`;
-  ctx.fillText(line3.length > 44 ? line3.slice(0, 43) + '…' : line3, 96, 126);
+  ctx.fillText(line3.length > 42 ? line3.slice(0, 41) + '…' : line3, 134, 156);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -208,29 +210,29 @@ function createSignpostTexture(
   accentHex: string,
   maxAnisotropy: number
 ): THREE.CanvasTexture {
-  const w = 440;
-  const h = 112;
+  const w = 512;
+  const h = 132;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
   ctx.clearRect(0, 0, w, h);
 
-  roundRectPath(ctx, 6, 6, w - 12, h - 12, 16);
-  ctx.fillStyle = 'rgba(28, 25, 23, 0.92)';
+  roundRectPath(ctx, 8, 8, w - 16, h - 16, 18);
+  ctx.fillStyle = '#1C1917';
   ctx.fill();
-  ctx.lineWidth = 3;
+  ctx.lineWidth = 4;
   ctx.strokeStyle = accentHex;
   ctx.stroke();
 
   ctx.textAlign = 'center';
   ctx.fillStyle = '#FBF9F5';
-  ctx.font = '700 26px "Fraunces", Georgia, serif';
-  ctx.fillText(title.length > 26 ? title.slice(0, 25) + '…' : title, w / 2, 48);
+  ctx.font = '700 32px "Fraunces", Georgia, serif';
+  ctx.fillText(title.length > 26 ? title.slice(0, 25) + '…' : title, w / 2, 56);
 
   ctx.fillStyle = '#E5DFD3';
-  ctx.font = '600 19px "JetBrains Mono", monospace';
-  ctx.fillText(subtitle.length > 34 ? subtitle.slice(0, 33) + '…' : subtitle, w / 2, 84);
+  ctx.font = '600 22px "JetBrains Mono", monospace';
+  ctx.fillText(subtitle.length > 34 ? subtitle.slice(0, 33) + '…' : subtitle, w / 2, 98);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -244,29 +246,29 @@ function createMonthPdTexture(
   pdLabel: string,
   maxAnisotropy: number
 ): THREE.CanvasTexture {
-  const w = 384;
-  const h = 104;
+  const w = 460;
+  const h = 124;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
   ctx.clearRect(0, 0, w, h);
 
-  roundRectPath(ctx, 6, 6, w - 12, h - 12, 14);
-  ctx.fillStyle = 'rgba(251, 249, 245, 0.96)';
+  roundRectPath(ctx, 8, 8, w - 16, h - 16, 16);
+  ctx.fillStyle = '#FBF9F5';
   ctx.fill();
-  ctx.lineWidth = 2.5;
+  ctx.lineWidth = 3.5;
   ctx.strokeStyle = '#9A3412';
   ctx.stroke();
 
   ctx.textAlign = 'center';
   ctx.fillStyle = '#9A3412';
-  ctx.font = '700 24px "Fraunces", Georgia, serif';
-  ctx.fillText(monthLabel, w / 2, 44);
+  ctx.font = '700 30px "Fraunces", Georgia, serif';
+  ctx.fillText(monthLabel, w / 2, 52);
 
   ctx.fillStyle = '#1C1917';
-  ctx.font = '600 18px "JetBrains Mono", monospace';
-  ctx.fillText(pdLabel.length > 28 ? pdLabel.slice(0, 27) + '…' : pdLabel, w / 2, 78);
+  ctx.font = '700 21px "JetBrains Mono", monospace';
+  ctx.fillText(pdLabel.length > 30 ? pdLabel.slice(0, 29) + '…' : pdLabel, w / 2, 94);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -296,9 +298,9 @@ const SENTIMENT_COLORS: Record<
   TreeSentiment,
   { color: number; emissive: number; collar: number }
 > = {
-  positive: { color: 0x16a34a, emissive: 0x14532d, collar: 0xb48a3e },
-  neutral: { color: 0xeab308, emissive: 0x854d0e, collar: 0xa16207 },
-  caution: { color: 0xdc2626, emissive: 0x7f1d1d, collar: 0x44403c },
+  positive: { color: 0x16a34a, emissive: 0x15803d, collar: 0xb48a3e },
+  neutral: { color: 0xeab308, emissive: 0xa16207, collar: 0x92400e },
+  caution: { color: 0xdc2626, emissive: 0x991b1b, collar: 0x44403c },
 };
 
 const DOMAIN_ACCENTS: Record<string, string> = {
@@ -346,6 +348,8 @@ export const EventTreeCanvas: React.FC<EventTreeCanvasProps> = ({
       active: boolean;
     };
     isSoftwareGl: boolean;
+    treeBounds: { center: THREE.Vector3; radius: number };
+    hasSnappedInitialCamera: boolean;
   } | null>(null);
 
   // Initialize Three.js WebGL scene once
@@ -359,10 +363,11 @@ export const EventTreeCanvas: React.FC<EventTreeCanvasProps> = ({
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0xf3efe6);
-    scene.fog = new THREE.FogExp2(0xf3efe6, 0.0085);
+    // Keep view crisp without distance haze
+    scene.fog = null;
 
-    const camera = new THREE.PerspectiveCamera(46, width / height, 0.1, 260);
-    camera.position.set(0, 14, 30);
+    const camera = new THREE.PerspectiveCamera(44, width / height, 0.1, 400);
+    camera.position.set(0, 12, 28);
 
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
@@ -372,7 +377,7 @@ export const EventTreeCanvas: React.FC<EventTreeCanvasProps> = ({
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMappingExposure = 1.1;
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -393,18 +398,18 @@ export const EventTreeCanvas: React.FC<EventTreeCanvasProps> = ({
     scene.environment = envTex;
     pmremGenerator.dispose();
 
-    // 3-Point Warm/Cool Museum Studio Lighting
-    const hemiLight = new THREE.HemisphereLight(0xeef2ff, 0x786552, 0.85);
-    hemiLight.position.set(0, 40, 0);
+    // 3-Point Warm/Cool Studio Lighting
+    const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x786552, 1.0);
+    hemiLight.position.set(0, 45, 0);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xfff6e5, 1.75);
-    keyLight.position.set(16, 28, 18);
+    const keyLight = new THREE.DirectionalLight(0xfff7e8, 1.85);
+    keyLight.position.set(18, 32, 22);
     keyLight.castShadow = !isSoftwareGl;
     keyLight.shadow.mapSize.set(1024, 1024);
     keyLight.shadow.camera.near = 2;
-    keyLight.shadow.camera.far = 90;
-    const d = 28;
+    keyLight.shadow.camera.far = 110;
+    const d = 32;
     keyLight.shadow.camera.left = -d;
     keyLight.shadow.camera.right = d;
     keyLight.shadow.camera.top = d;
@@ -413,8 +418,8 @@ export const EventTreeCanvas: React.FC<EventTreeCanvasProps> = ({
     keyLight.shadow.normalBias = 0.02;
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0xdbeafe, 0.65);
-    rimLight.position.set(-18, 14, -20);
+    const rimLight = new THREE.DirectionalLight(0xdbeafe, 0.72);
+    rimLight.position.set(-20, 18, -24);
     scene.add(rimLight);
 
     // Ground Stage & Astrolabe Plinth Group
@@ -423,12 +428,12 @@ export const EventTreeCanvas: React.FC<EventTreeCanvasProps> = ({
 
     const contactTex = createContactShadowTexture();
     const contactPlane = new THREE.Mesh(
-      new THREE.PlaneGeometry(52, 42),
+      new THREE.PlaneGeometry(58, 46),
       new THREE.MeshBasicMaterial({
         map: contactTex,
         transparent: true,
         depthWrite: false,
-        opacity: 0.48,
+        opacity: 0.42,
       })
     );
     contactPlane.rotation.x = -Math.PI / 2;
@@ -440,14 +445,14 @@ export const EventTreeCanvas: React.FC<EventTreeCanvasProps> = ({
       roughness: 0.85,
       metalness: 0.05,
     });
-    const plinthBase = new THREE.Mesh(new THREE.CylinderGeometry(4.6, 5.1, 0.36, 48), plinthMat);
+    const plinthBase = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 4.7, 0.36, 48), plinthMat);
     plinthBase.position.y = 0.18;
     plinthBase.receiveShadow = true;
     stageGroup.add(plinthBase);
 
     const dialTex = createStageDialTexture(maxAnisotropy);
     const dialDisk = new THREE.Mesh(
-      new THREE.CylinderGeometry(4.45, 4.45, 0.04, 48),
+      new THREE.CylinderGeometry(4.05, 4.05, 0.04, 48),
       new THREE.MeshStandardMaterial({
         map: dialTex,
         roughness: 0.62,
@@ -462,7 +467,7 @@ export const EventTreeCanvas: React.FC<EventTreeCanvasProps> = ({
     stageGroup.add(dialDisk);
 
     const brassRim = new THREE.Mesh(
-      new THREE.TorusGeometry(4.48, 0.07, 16, 64),
+      new THREE.TorusGeometry(4.08, 0.07, 16, 64),
       new THREE.MeshStandardMaterial({
         color: 0xb08a42,
         roughness: 0.25,
@@ -481,14 +486,14 @@ export const EventTreeCanvas: React.FC<EventTreeCanvasProps> = ({
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.06;
-    controls.minDistance = 7;
-    controls.maxDistance = 68;
+    controls.minDistance = 4;
+    controls.maxDistance = 140;
     controls.maxPolarAngle = Math.PI * 0.49;
-    controls.target.set(0, 4.8, 0);
+    controls.target.set(0, 5.2, 0);
 
     const transitionTarget = {
-      camPos: new THREE.Vector3(0, 14, 30),
-      lookAt: new THREE.Vector3(0, 4.8, 0),
+      camPos: new THREE.Vector3(0, 12, 28),
+      lookAt: new THREE.Vector3(0, 5.2, 0),
       active: false,
     };
 
@@ -535,7 +540,7 @@ export const EventTreeCanvas: React.FC<EventTreeCanvasProps> = ({
 
         let needsMoreFrames = false;
         if (transitionTarget.active) {
-          const lambda = 7.5;
+          const lambda = 8.0;
           camera.position.x = THREE.MathUtils.damp(
             camera.position.x,
             transitionTarget.camPos.x,
@@ -635,7 +640,7 @@ export const EventTreeCanvas: React.FC<EventTreeCanvasProps> = ({
 
     const handlePointerUp = (e: PointerEvent) => {
       const moved = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
-      if (moved > 6) return; // Dragged orbit, not a click
+      if (moved > 6) return;
 
       const currentRefs = sceneRefs.current;
       if (!currentRefs) return;
@@ -656,7 +661,7 @@ export const EventTreeCanvas: React.FC<EventTreeCanvasProps> = ({
 
     const handlePointerMove = (e: PointerEvent) => {
       const now = performance.now();
-      if (now - lastHoverTime < 45) return;
+      if (now - lastHoverTime < 40) return;
       lastHoverTime = now;
 
       const currentRefs = sceneRefs.current;
@@ -716,6 +721,8 @@ export const EventTreeCanvas: React.FC<EventTreeCanvasProps> = ({
       requestRender,
       transitionTarget,
       isSoftwareGl,
+      treeBounds: { center: new THREE.Vector3(0, 5, 0), radius: 14 },
+      hasSnappedInitialCamera: false,
     };
 
     requestRender();
@@ -753,7 +760,6 @@ export const EventTreeCanvas: React.FC<EventTreeCanvasProps> = ({
     const { renderer, treeGroup, clickableProxies, nodeMap, requestRender } = refs;
     const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
 
-    // Clear previous tree meshes cleanly
     disposeObject3D(treeGroup);
     treeGroup.clear();
     clickableProxies.length = 0;
@@ -761,9 +767,20 @@ export const EventTreeCanvas: React.FC<EventTreeCanvasProps> = ({
 
     const monthCount = Math.max(1, visibleMonths.length);
     const domainCount = Math.max(1, visibleDomains.length);
-    const monthSpacing = monthCount <= 3 ? 5.6 : monthCount <= 6 ? 4.4 : 3.5;
-    const domainZSpacing = domainCount === 1 ? 0 : domainCount <= 3 ? 4.8 : 3.6;
+    const isSingleDomain = domainCount === 1;
 
+    // Generous horizontal spacing per Month/PD so note plaques never overlap neighbors
+    const monthSpacing = isSingleDomain
+      ? monthCount <= 3
+        ? 7.8
+        : monthCount <= 6
+          ? 6.4
+          : 5.4
+      : monthCount <= 3
+        ? 6.2
+        : 4.8;
+
+    const domainZSpacing = isSingleDomain ? 0 : 6.2;
     const totalWidth = (monthCount - 1) * monthSpacing;
     const startX = -totalWidth / 2;
     const totalDepth = (domainCount - 1) * domainZSpacing;
@@ -777,12 +794,12 @@ export const EventTreeCanvas: React.FC<EventTreeCanvasProps> = ({
     // Shared PBR materials
     const trunkMat = new THREE.MeshStandardMaterial({
       color: 0x42352c,
-      roughness: 0.78,
+      roughness: 0.74,
       metalness: 0.08,
     });
     const boughMat = new THREE.MeshStandardMaterial({
       color: 0x5c4b3f,
-      roughness: 0.68,
+      roughness: 0.64,
       metalness: 0.14,
     });
     const brassMat = new THREE.MeshStandardMaterial({
@@ -792,295 +809,546 @@ export const EventTreeCanvas: React.FC<EventTreeCanvasProps> = ({
     });
     const railMat = new THREE.MeshStandardMaterial({
       color: 0x9a3412,
-      roughness: 0.45,
+      roughness: 0.42,
       metalness: 0.35,
     });
 
-    // 1. Central Root Trunk rising from the Astrolabe Plinth
-    const trunkX = Math.min(-totalWidth / 2 - 2.2, -3.5);
-    const trunkCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, 0.35, 0),
-      new THREE.Vector3(trunkX * 0.35, 1.4, 0),
-      new THREE.Vector3(trunkX * 0.78, 2.35, 0),
-      new THREE.Vector3(trunkX, 3.1, 0),
-    ]);
-    const trunkMesh = new THREE.Mesh(
-      new THREE.TubeGeometry(trunkCurve, 24, 0.32, 12, false),
-      trunkMat
-    );
-    trunkMesh.castShadow = !refs.isSoftwareGl;
-    treeGroup.add(trunkMesh);
-
-    const crownHub = new THREE.Mesh(new THREE.SphereGeometry(0.46, 20, 16), brassMat);
-    crownHub.position.set(trunkX, 3.1, 0);
-    treeGroup.add(crownHub);
-
-    // 2. Chronological Month + PD Spine Markers along X-axis
-    const spineY = 0.12;
-    const frontZ = startZ + totalDepth + 3.2;
-
-    if (visibleMonths.length > 0) {
-      const railGeo = new THREE.CylinderGeometry(
-        0.045,
-        0.045,
-        Math.max(2, totalWidth + 2),
-        12
-      );
-      railGeo.rotateZ(Math.PI / 2);
-      const railMesh = new THREE.Mesh(railGeo, railMat);
-      railMesh.position.set(0, spineY, frontZ);
-      treeGroup.add(railMesh);
-    }
-
-    visibleMonths.forEach((m) => {
-      const mx = monthXMap.get(m.monthKey) ?? 0;
-
-      // Ground pylon
-      const pylon = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.14, 0.7, 12), brassMat);
-      pylon.position.set(mx, 0.35, frontZ);
-      treeGroup.add(pylon);
-
-      // Subtle vertical timeline guide rod
-      const guideLineGeo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(mx, 0.15, startZ - 1.2),
-        new THREE.Vector3(mx, 0.15, frontZ),
-      ]);
-      const guideLine = new THREE.Line(
-        guideLineGeo,
-        new THREE.LineBasicMaterial({ color: 0xbdb4a4, transparent: true, opacity: 0.55 })
-      );
-      treeGroup.add(guideLine);
-
-      // Month + PD Plaque Sprite
-      const tex = createMonthPdTexture(m.fullLabel, m.primaryPdLabel, maxAnisotropy);
-      const spriteMat = new THREE.SpriteMaterial({ map: tex, transparent: true });
-      const sprite = new THREE.Sprite(spriteMat);
-      sprite.position.set(mx, 1.35, frontZ + 0.5);
-      sprite.scale.set(monthSpacing <= 3.6 ? 2.9 : 3.4, 0.85, 1);
-      treeGroup.add(sprite);
-    });
-
-    // 3. Domain Primary Boughs & Event Tree Nodes
-    const autoShowNotes =
-      showNodeNotes || visibleNodes.length <= 28 || domainCount === 1 || monthCount <= 3;
-
-    visibleDomains.forEach((dom, domIdx) => {
-      const dz = startZ + domIdx * domainZSpacing;
-      // Arched height so center domains rise slightly higher like a natural tree canopy
-      const archRatio =
-        domainCount === 1 ? 1 : 1 - Math.abs(domIdx - (domainCount - 1) / 2) / domainCount;
-      const baseBoughY = 3.2 + archRatio * 1.45;
+    if (isSingleDomain) {
+      // === SINGLE-DOMAIN SCULPTED UPRIGHT EVENT TREE ===
+      const dom = visibleDomains[0];
       const domAccent = DOMAIN_ACCENTS[dom.domainId] || '#9A3412';
 
-      // Build smooth curved bough from Trunk Hub -> Domain Anchor -> across all Months
-      const boughPoints: THREE.Vector3[] = [
-        new THREE.Vector3(trunkX, 3.1, 0),
-        new THREE.Vector3(trunkX + 1.1, baseBoughY, dz * 0.65),
-      ];
+      // Root trunk rising cleanly from center astrolabe pedestal (0, 0.35, 0) up to Heartwood Crown (0, 3.6, 0)
+      const trunkCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0.35, 0),
+        new THREE.Vector3(-0.25, 1.5, 0.12),
+        new THREE.Vector3(0.15, 2.6, -0.08),
+        new THREE.Vector3(0, 3.65, 0),
+      ]);
+      const trunkMesh = new THREE.Mesh(
+        new THREE.TubeGeometry(trunkCurve, 24, 0.42, 14, false),
+        trunkMat
+      );
+      trunkMesh.castShadow = !refs.isSoftwareGl;
+      treeGroup.add(trunkMesh);
 
+      const crownHub = new THREE.Mesh(new THREE.SphereGeometry(0.62, 22, 18), brassMat);
+      crownHub.position.set(0, 3.65, 0);
+      treeGroup.add(crownHub);
+
+      // Domain Canopy Crest Plaque right on the trunk fork
+      const domTex = createSignpostTexture(
+        dom.domainName,
+        dom.ledgerLoaded
+          ? `${dom.positiveCount}✓  ·  ${dom.neutralCount}◆  ·  ${dom.cautionCount}!`
+          : `Baseline ${dom.baselineScore}% · Timeline Skeleton`,
+        domAccent,
+        maxAnisotropy
+      );
+      const domSprite = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: domTex, transparent: true })
+      );
+      domSprite.position.set(0, 2.25, 1.15);
+      domSprite.scale.set(4.8, 1.24, 1);
+      treeGroup.add(domSprite);
+
+      // Lower Timeline Rail & Month/PD Markers cleanly below the canopy
+      const railZ = 2.6;
+      if (visibleMonths.length > 0) {
+        const railGeo = new THREE.CylinderGeometry(
+          0.055,
+          0.055,
+          Math.max(4, totalWidth + 3),
+          12
+        );
+        railGeo.rotateZ(Math.PI / 2);
+        const railMesh = new THREE.Mesh(railGeo, railMat);
+        railMesh.position.set(0, 0.18, railZ);
+        treeGroup.add(railMesh);
+      }
+
+      // Build each Month + PD Main Branch radiating organically from Crown Hub (0, 3.65, 0)
       visibleMonths.forEach((m, mIdx) => {
         const mx = monthXMap.get(m.monthKey) ?? 0;
-        const gentleLift = Math.sin(((mIdx + 1) / Math.max(1, monthCount)) * Math.PI) * 0.55;
-        boughPoints.push(new THREE.Vector3(mx, baseBoughY + gentleLift, dz));
+        const archProgress = monthCount === 1 ? 0.5 : mIdx / (monthCount - 1);
+        const branchEndY = 4.9 + Math.sin(archProgress * Math.PI) * 1.45;
+        const branchEndZ = ((mIdx % 2 === 0 ? -1 : 1) * 0.45) * (monthCount > 2 ? 1 : 0);
+
+        const branchFork = new THREE.Vector3(mx, branchEndY, branchEndZ);
+        const midX = mx * 0.48;
+        const midY = 3.9 + Math.abs(archProgress - 0.5) * 0.6;
+        const branchCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(0, 3.65, 0),
+          new THREE.Vector3(midX, midY, branchEndZ * 0.45),
+          branchFork,
+        ]);
+        const branchMesh = new THREE.Mesh(
+          new THREE.TubeGeometry(branchCurve, 20, 0.17, 10, false),
+          boughMat
+        );
+        branchMesh.castShadow = !refs.isSoftwareGl;
+        treeGroup.add(branchMesh);
+
+        // Brass junction collar at Month/PD Fork
+        const collar = new THREE.Mesh(new THREE.SphereGeometry(0.26, 14, 12), brassMat);
+        collar.position.copy(branchFork);
+        treeGroup.add(collar);
+
+        // Ground Month/PD Pylon + Delicate Plumb Guide + Plaque
+        const pylon = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.16, 0.72, 12), brassMat);
+        pylon.position.set(mx, 0.36, railZ);
+        treeGroup.add(pylon);
+
+        const guideGeo = new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(mx, 0.5, railZ),
+          branchFork,
+        ]);
+        const guideLine = new THREE.Line(
+          guideGeo,
+          new THREE.LineBasicMaterial({ color: 0xbdb4a4, transparent: true, opacity: 0.42 })
+        );
+        treeGroup.add(guideLine);
+
+        const mTex = createMonthPdTexture(m.fullLabel, m.primaryPdLabel, maxAnisotropy);
+        const mSprite = new THREE.Sprite(
+          new THREE.SpriteMaterial({ map: mTex, transparent: true })
+        );
+        mSprite.position.set(mx, 1.32, railZ + 0.45);
+        mSprite.scale.set(4.1, 1.1, 1);
+        treeGroup.add(mSprite);
+
+        // Event Nodes growing on this Month/PD Branch
+        const monthNodes = visibleNodes.filter(
+          (n) => n.domainId === dom.domainId && n.monthKey === m.monthKey
+        );
+
+        if (monthNodes.length === 0) {
+          // Subtle structural bud cap so timeline branch endpoints still look finished
+          const budCap = new THREE.Mesh(
+            new THREE.OctahedronGeometry(0.24, 0),
+            new THREE.MeshStandardMaterial({
+              color: 0xa8a29e,
+              roughness: 0.55,
+              metalness: 0.25,
+            })
+          );
+          budCap.position.set(branchFork.x, branchFork.y + 0.55, branchFork.z);
+          treeGroup.add(budCap);
+        } else {
+          monthNodes.forEach((node, slotIdx) => {
+            const count = monthNodes.length;
+            // Stagger vertically into clear non-overlapping tiers + subtle lateral fan
+            const tierLift = 2.1 + slotIdx * 2.55;
+            const xFan = count === 1 ? 0 : (slotIdx - (count - 1) / 2) * 1.45;
+            const zFan =
+              count === 1
+                ? 0
+                : (slotIdx % 2 === 0 ? -1 : 1) * (1.2 + Math.floor(slotIdx / 2) * 0.7);
+
+            const nodePos = new THREE.Vector3(
+              branchFork.x + xFan,
+              branchFork.y + tierLift,
+              branchFork.z + zFan
+            );
+
+            const midPt = _vec3A
+              .copy(branchFork)
+              .lerp(nodePos, 0.5)
+              .add(_vec3B.set(xFan * 0.15, 0.55, 0));
+            const twigCurve = new THREE.CatmullRomCurve3([
+              branchFork.clone(),
+              midPt.clone(),
+              nodePos.clone(),
+            ]);
+
+            const sentTheme = SENTIMENT_COLORS[node.sentiment];
+            const twigMat = new THREE.MeshStandardMaterial({
+              color: sentTheme.collar,
+              roughness: 0.44,
+              metalness: 0.45,
+            });
+            const twigMesh = new THREE.Mesh(
+              new THREE.TubeGeometry(twigCurve, 14, 0.075, 8, false),
+              twigMat
+            );
+            treeGroup.add(twigMesh);
+
+            // Multi-part sculpted 3D Event Node
+            const nodeGroup = new THREE.Group();
+            nodeGroup.position.copy(nodePos);
+
+            const socketMesh = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.16, 0.11, 0.28, 12),
+              brassMat
+            );
+            socketMesh.position.y = -0.34;
+            nodeGroup.add(socketMesh);
+
+            const ringMat = new THREE.MeshStandardMaterial({
+              color: sentTheme.collar,
+              roughness: 0.22,
+              metalness: 0.85,
+            });
+            const outerRing = new THREE.Mesh(new THREE.TorusGeometry(0.56, 0.06, 12, 28), ringMat);
+            outerRing.rotation.x = Math.PI / 5;
+            nodeGroup.add(outerRing);
+
+            const gemGeo =
+              node.sentiment === 'positive'
+                ? new THREE.OctahedronGeometry(0.45, 0)
+                : node.sentiment === 'caution'
+                  ? new THREE.TetrahedronGeometry(0.5, 0)
+                  : new THREE.DodecahedronGeometry(0.41, 0);
+
+            const isSel = node.id === selectedNodeId;
+            const gemMat = new THREE.MeshStandardMaterial({
+              color: sentTheme.color,
+              emissive: sentTheme.emissive,
+              emissiveIntensity: isSel ? 0.72 : 0.34,
+              roughness: 0.2,
+              metalness: 0.16,
+            });
+            const gemMesh = new THREE.Mesh(gemGeo, gemMat);
+            gemMesh.castShadow = !refs.isSoftwareGl;
+            nodeGroup.add(gemMesh);
+
+            const haloMat = new THREE.MeshBasicMaterial({
+              color: 0x1c1917,
+              transparent: true,
+              opacity: isSel ? 0.92 : 0,
+            });
+            const haloMesh = new THREE.Mesh(new THREE.TorusGeometry(0.74, 0.04, 8, 32), haloMat);
+            haloMesh.rotation.x = Math.PI / 2;
+            nodeGroup.add(haloMesh);
+
+            const proxy = new THREE.Mesh(
+              new THREE.SphereGeometry(0.88, 10, 10),
+              new THREE.MeshBasicMaterial({ visible: false })
+            );
+            proxy.layers.set(1);
+            proxy.userData.nodeId = node.id;
+            nodeGroup.add(proxy);
+            clickableProxies.push(proxy);
+            nodeMap.set(node.id, { node, haloMesh });
+
+            treeGroup.add(nodeGroup);
+
+            if (showNodeNotes || isSel) {
+              const plaqueTex = createNodePlaqueTexture(node, maxAnisotropy, isSel);
+              const plaqueSprite = new THREE.Sprite(
+                new THREE.SpriteMaterial({ map: plaqueTex, transparent: true })
+              );
+              plaqueSprite.position.set(nodePos.x, nodePos.y + 1.18, nodePos.z);
+              plaqueSprite.scale.set(isSel ? 4.4 : 3.9, isSel ? 1.35 : 1.19, 1);
+              treeGroup.add(plaqueSprite);
+            }
+          });
+        }
+      });
+    } else {
+      // === ALL-7-DOMAINS OVERVIEW FOREST CANOPY ===
+      const trunkX = Math.min(-totalWidth / 2 - 3.0, -4.5);
+      const trunkCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0.35, 0),
+        new THREE.Vector3(trunkX * 0.35, 1.5, 0),
+        new THREE.Vector3(trunkX * 0.78, 2.5, 0),
+        new THREE.Vector3(trunkX, 3.4, 0),
+      ]);
+      const trunkMesh = new THREE.Mesh(
+        new THREE.TubeGeometry(trunkCurve, 24, 0.36, 12, false),
+        trunkMat
+      );
+      trunkMesh.castShadow = !refs.isSoftwareGl;
+      treeGroup.add(trunkMesh);
+
+      const crownHub = new THREE.Mesh(new THREE.SphereGeometry(0.52, 20, 16), brassMat);
+      crownHub.position.set(trunkX, 3.4, 0);
+      treeGroup.add(crownHub);
+
+      const frontZ = startZ + totalDepth + 3.6;
+      if (visibleMonths.length > 0) {
+        const railGeo = new THREE.CylinderGeometry(
+          0.05,
+          0.05,
+          Math.max(3, totalWidth + 2.5),
+          12
+        );
+        railGeo.rotateZ(Math.PI / 2);
+        const railMesh = new THREE.Mesh(railGeo, railMat);
+        railMesh.position.set(0, 0.15, frontZ);
+        treeGroup.add(railMesh);
+      }
+
+      visibleMonths.forEach((m) => {
+        const mx = monthXMap.get(m.monthKey) ?? 0;
+        const pylon = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.15, 0.7, 12), brassMat);
+        pylon.position.set(mx, 0.35, frontZ);
+        treeGroup.add(pylon);
+
+        const guideLineGeo = new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(mx, 0.15, startZ - 1.5),
+          new THREE.Vector3(mx, 0.15, frontZ),
+        ]);
+        const guideLine = new THREE.Line(
+          guideLineGeo,
+          new THREE.LineBasicMaterial({ color: 0xbdb4a4, transparent: true, opacity: 0.48 })
+        );
+        treeGroup.add(guideLine);
+
+        const tex = createMonthPdTexture(m.fullLabel, m.primaryPdLabel, maxAnisotropy);
+        const sprite = new THREE.Sprite(
+          new THREE.SpriteMaterial({ map: tex, transparent: true })
+        );
+        sprite.position.set(mx, 1.38, frontZ + 0.55);
+        sprite.scale.set(3.5, 0.94, 1);
+        treeGroup.add(sprite);
       });
 
-      if (boughPoints.length >= 2) {
-        const boughCurve = new THREE.CatmullRomCurve3(boughPoints);
-        const boughGeo = new THREE.TubeGeometry(
-          boughCurve,
-          Math.max(20, monthCount * 8),
-          domainCount === 1 ? 0.14 : 0.11,
-          10,
-          false
-        );
-        const boughMesh = new THREE.Mesh(boughGeo, boughMat);
-        boughMesh.castShadow = !refs.isSoftwareGl;
-        treeGroup.add(boughMesh);
+      const autoShowNotes = showNodeNotes && visibleNodes.length <= 24;
 
-        // Domain Signpost at start of bough
-        const domLabelPos = boughPoints[1];
-        const domTex = createSignpostTexture(
-          dom.shortLabel,
-          dom.ledgerLoaded
-            ? `${dom.positiveCount}✓ · ${dom.neutralCount}◆ · ${dom.cautionCount}!`
-            : `Baseline ${dom.baselineScore}% · No Ledger`,
-          domAccent,
-          maxAnisotropy
-        );
-        const domSprite = new THREE.Sprite(
-          new THREE.SpriteMaterial({ map: domTex, transparent: true })
-        );
-        domSprite.position.set(domLabelPos.x - 1.1, domLabelPos.y + 0.85, dz);
-        domSprite.scale.set(3.4, 0.88, 1);
-        treeGroup.add(domSprite);
+      visibleDomains.forEach((dom, domIdx) => {
+        const dz = startZ + domIdx * domainZSpacing;
+        const archRatio = 1 - Math.abs(domIdx - (domainCount - 1) / 2) / domainCount;
+        const baseBoughY = 3.4 + archRatio * 2.2;
+        const domAccent = DOMAIN_ACCENTS[dom.domainId] || '#9A3412';
 
-        // PD Junction collars along this domain bough
+        const boughPoints: THREE.Vector3[] = [
+          new THREE.Vector3(trunkX, 3.4, 0),
+          new THREE.Vector3(trunkX + 1.5, baseBoughY, dz * 0.65),
+        ];
+
         visibleMonths.forEach((m, mIdx) => {
           const mx = monthXMap.get(m.monthKey) ?? 0;
-          const gentleLift = Math.sin(((mIdx + 1) / Math.max(1, monthCount)) * Math.PI) * 0.55;
-          const jy = baseBoughY + gentleLift;
-          const collar = new THREE.Mesh(new THREE.SphereGeometry(0.17, 12, 10), brassMat);
-          collar.position.set(mx, jy, dz);
-          treeGroup.add(collar);
+          const gentleLift = Math.sin(((mIdx + 1) / Math.max(1, monthCount)) * Math.PI) * 0.7;
+          boughPoints.push(new THREE.Vector3(mx, baseBoughY + gentleLift, dz));
         });
-      }
 
-      // Group visible nodes for this domain by monthKey so siblings fan cleanly without overlapping
-      const domVisibleNodes = visibleNodes.filter((n) => n.domainId === dom.domainId);
-      const byMonth = new Map<string, EventTreeNode[]>();
-      for (const n of domVisibleNodes) {
-        const list = byMonth.get(n.monthKey) || [];
-        list.push(n);
-        byMonth.set(n.monthKey, list);
-      }
-
-      byMonth.forEach((monthNodes, mKey) => {
-        const mIdx = visibleMonths.findIndex((m) => m.monthKey === mKey);
-        const mx = monthXMap.get(mKey) ?? 0;
-        const gentleLift =
-          mIdx >= 0 ? Math.sin(((mIdx + 1) / Math.max(1, monthCount)) * Math.PI) * 0.55 : 0;
-        const junctionY = baseBoughY + gentleLift;
-
-        monthNodes.forEach((node, slotIdx) => {
-          const count = monthNodes.length;
-          const spreadAngle = count === 1 ? 0 : ((slotIdx / (count - 1)) - 0.5) * 1.15;
-          const xOffset = count === 1 ? 0 : ((slotIdx - (count - 1) / 2) * 0.95);
-          const yLift = 1.45 + (slotIdx % 2) * 0.85 + (node.sentiment === 'positive' ? 0.35 : 0);
-          const zOffset = Math.sin(spreadAngle) * (domainCount === 1 ? 2.1 : 1.05);
-
-          const nodePos = new THREE.Vector3(mx + xOffset, junctionY + yLift, dz + zOffset);
-
-          // Twig curve from Domain-Month-PD Junction to Event Node
-          const midPt = _vec3A
-            .set(mx, junctionY, dz)
-            .lerp(nodePos, 0.5)
-            .add(_vec3B.set(0, 0.45, 0));
-          const twigCurve = new THREE.CatmullRomCurve3([
-            new THREE.Vector3(mx, junctionY, dz),
-            midPt.clone(),
-            nodePos.clone(),
-          ]);
-
-          const sentTheme = SENTIMENT_COLORS[node.sentiment];
-          const twigMat = new THREE.MeshStandardMaterial({
-            color: sentTheme.collar,
-            roughness: 0.48,
-            metalness: 0.45,
-          });
-          const twigMesh = new THREE.Mesh(
-            new THREE.TubeGeometry(twigCurve, 12, 0.045, 7, false),
-            twigMat
+        if (boughPoints.length >= 2) {
+          const boughCurve = new THREE.CatmullRomCurve3(boughPoints);
+          const boughMesh = new THREE.Mesh(
+            new THREE.TubeGeometry(boughCurve, Math.max(20, monthCount * 8), 0.13, 10, false),
+            boughMat
           );
-          treeGroup.add(twigMesh);
+          boughMesh.castShadow = !refs.isSoftwareGl;
+          treeGroup.add(boughMesh);
 
-          // Multi-Part 3D Event Node Group (Socket + Ring + Semantic Gem + Selection Halo)
-          const nodeGroup = new THREE.Group();
-          nodeGroup.position.copy(nodePos);
-
-          // Part 1: Brass stem socket
-          const socketMesh = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.11, 0.08, 0.22, 12),
-            brassMat
+          const domLabelPos = boughPoints[1];
+          const domTex = createSignpostTexture(
+            dom.shortLabel,
+            dom.ledgerLoaded
+              ? `${dom.positiveCount}✓ · ${dom.neutralCount}◆ · ${dom.cautionCount}!`
+              : `Baseline ${dom.baselineScore}%`,
+            domAccent,
+            maxAnisotropy
           );
-          socketMesh.position.y = -0.24;
-          nodeGroup.add(socketMesh);
-
-          // Part 2: Outer beveled ring
-          const ringMat = new THREE.MeshStandardMaterial({
-            color: sentTheme.collar,
-            roughness: 0.24,
-            metalness: 0.85,
-          });
-          const outerRing = new THREE.Mesh(new THREE.TorusGeometry(0.4, 0.045, 12, 28), ringMat);
-          outerRing.rotation.x = Math.PI / 5;
-          nodeGroup.add(outerRing);
-
-          // Part 3: Semantic Gem Geometry (Green Octahedron / Yellow Dodecahedron / Red Tetrahedron)
-          const gemGeo =
-            node.sentiment === 'positive'
-              ? new THREE.OctahedronGeometry(0.3, 0)
-              : node.sentiment === 'caution'
-                ? new THREE.TetrahedronGeometry(0.34, 0)
-                : new THREE.DodecahedronGeometry(0.27, 0);
-
-          const isSel = node.id === selectedNodeId;
-          const gemMat = new THREE.MeshStandardMaterial({
-            color: sentTheme.color,
-            emissive: sentTheme.emissive,
-            emissiveIntensity: isSel ? 0.65 : 0.28,
-            roughness: 0.22,
-            metalness: 0.18,
-          });
-          const gemMesh = new THREE.Mesh(gemGeo, gemMat);
-          gemMesh.castShadow = !refs.isSoftwareGl;
-          nodeGroup.add(gemMesh);
-
-          // Part 4: Selection Halo
-          const haloMat = new THREE.MeshBasicMaterial({
-            color: 0x1c1917,
-            transparent: true,
-            opacity: isSel ? 0.9 : 0,
-          });
-          const haloMesh = new THREE.Mesh(new THREE.TorusGeometry(0.56, 0.03, 8, 32), haloMat);
-          haloMesh.rotation.x = Math.PI / 2;
-          nodeGroup.add(haloMesh);
-
-          // Layer-1 Invisible Raycast Proxy
-          const proxy = new THREE.Mesh(
-            new THREE.SphereGeometry(0.62, 10, 10),
-            new THREE.MeshBasicMaterial({ visible: false })
+          const domSprite = new THREE.Sprite(
+            new THREE.SpriteMaterial({ map: domTex, transparent: true })
           );
-          proxy.layers.set(1);
-          proxy.userData.nodeId = node.id;
-          nodeGroup.add(proxy);
-          clickableProxies.push(proxy);
-          nodeMap.set(node.id, { node, haloMesh });
+          domSprite.position.set(domLabelPos.x - 1.4, domLabelPos.y + 0.95, dz);
+          domSprite.scale.set(3.8, 0.98, 1);
+          treeGroup.add(domSprite);
 
-          treeGroup.add(nodeGroup);
+          visibleMonths.forEach((m, mIdx) => {
+            const mx = monthXMap.get(m.monthKey) ?? 0;
+            const gentleLift = Math.sin(((mIdx + 1) / Math.max(1, monthCount)) * Math.PI) * 0.7;
+            const collar = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 10), brassMat);
+            collar.position.set(mx, baseBoughY + gentleLift, dz);
+            treeGroup.add(collar);
+          });
+        }
 
-          // Precise Tree Note + Status Icon Plaque Sprite
-          if (autoShowNotes || isSel) {
-            const plaqueTex = createNodePlaqueTexture(node, maxAnisotropy, isSel);
-            const plaqueSprite = new THREE.Sprite(
-              new THREE.SpriteMaterial({ map: plaqueTex, transparent: true })
+        const domVisibleNodes = visibleNodes.filter((n) => n.domainId === dom.domainId);
+        const byMonth = new Map<string, EventTreeNode[]>();
+        for (const n of domVisibleNodes) {
+          const list = byMonth.get(n.monthKey) || [];
+          list.push(n);
+          byMonth.set(n.monthKey, list);
+        }
+
+        byMonth.forEach((monthNodes, mKey) => {
+          const mIdx = visibleMonths.findIndex((m) => m.monthKey === mKey);
+          const mx = monthXMap.get(mKey) ?? 0;
+          const gentleLift =
+            mIdx >= 0 ? Math.sin(((mIdx + 1) / Math.max(1, monthCount)) * Math.PI) * 0.7 : 0;
+          const junctionY = baseBoughY + gentleLift;
+
+          monthNodes.forEach((node, slotIdx) => {
+            const count = monthNodes.length;
+            const xOffset = count === 1 ? 0 : (slotIdx - (count - 1) / 2) * 1.15;
+            const yLift = 1.65 + slotIdx * 1.35;
+            const zOffset = count === 1 ? 0 : (slotIdx % 2 === 0 ? -1 : 1) * 0.95;
+
+            const nodePos = new THREE.Vector3(mx + xOffset, junctionY + yLift, dz + zOffset);
+            const midPt = _vec3A
+              .set(mx, junctionY, dz)
+              .lerp(nodePos, 0.5)
+              .add(_vec3B.set(0, 0.45, 0));
+            const twigCurve = new THREE.CatmullRomCurve3([
+              new THREE.Vector3(mx, junctionY, dz),
+              midPt.clone(),
+              nodePos.clone(),
+            ]);
+
+            const sentTheme = SENTIMENT_COLORS[node.sentiment];
+            const twigMat = new THREE.MeshStandardMaterial({
+              color: sentTheme.collar,
+              roughness: 0.45,
+              metalness: 0.45,
+            });
+            const twigMesh = new THREE.Mesh(
+              new THREE.TubeGeometry(twigCurve, 12, 0.055, 7, false),
+              twigMat
             );
-            plaqueSprite.position.set(nodePos.x, nodePos.y + 0.95, nodePos.z);
-            plaqueSprite.scale.set(isSel ? 3.5 : 3.0, isSel ? 1.04 : 0.89, 1);
-            treeGroup.add(plaqueSprite);
-          }
+            treeGroup.add(twigMesh);
+
+            const nodeGroup = new THREE.Group();
+            nodeGroup.position.copy(nodePos);
+
+            const socketMesh = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.13, 0.09, 0.24, 12),
+              brassMat
+            );
+            socketMesh.position.y = -0.28;
+            nodeGroup.add(socketMesh);
+
+            const ringMat = new THREE.MeshStandardMaterial({
+              color: sentTheme.collar,
+              roughness: 0.24,
+              metalness: 0.85,
+            });
+            const outerRing = new THREE.Mesh(
+              new THREE.TorusGeometry(0.48, 0.05, 12, 28),
+              ringMat
+            );
+            outerRing.rotation.x = Math.PI / 5;
+            nodeGroup.add(outerRing);
+
+            const gemGeo =
+              node.sentiment === 'positive'
+                ? new THREE.OctahedronGeometry(0.38, 0)
+                : node.sentiment === 'caution'
+                  ? new THREE.TetrahedronGeometry(0.42, 0)
+                  : new THREE.DodecahedronGeometry(0.35, 0);
+
+            const isSel = node.id === selectedNodeId;
+            const gemMat = new THREE.MeshStandardMaterial({
+              color: sentTheme.color,
+              emissive: sentTheme.emissive,
+              emissiveIntensity: isSel ? 0.68 : 0.32,
+              roughness: 0.22,
+              metalness: 0.16,
+            });
+            const gemMesh = new THREE.Mesh(gemGeo, gemMat);
+            gemMesh.castShadow = !refs.isSoftwareGl;
+            nodeGroup.add(gemMesh);
+
+            const haloMat = new THREE.MeshBasicMaterial({
+              color: 0x1c1917,
+              transparent: true,
+              opacity: isSel ? 0.92 : 0,
+            });
+            const haloMesh = new THREE.Mesh(
+              new THREE.TorusGeometry(0.64, 0.035, 8, 32),
+              haloMat
+            );
+            haloMesh.rotation.x = Math.PI / 2;
+            nodeGroup.add(haloMesh);
+
+            const proxy = new THREE.Mesh(
+              new THREE.SphereGeometry(0.75, 10, 10),
+              new THREE.MeshBasicMaterial({ visible: false })
+            );
+            proxy.layers.set(1);
+            proxy.userData.nodeId = node.id;
+            nodeGroup.add(proxy);
+            clickableProxies.push(proxy);
+            nodeMap.set(node.id, { node, haloMesh });
+
+            treeGroup.add(nodeGroup);
+
+            if (autoShowNotes || isSel) {
+              const plaqueTex = createNodePlaqueTexture(node, maxAnisotropy, isSel);
+              const plaqueSprite = new THREE.Sprite(
+                new THREE.SpriteMaterial({ map: plaqueTex, transparent: true })
+              );
+              plaqueSprite.position.set(nodePos.x, nodePos.y + 1.05, nodePos.z);
+              plaqueSprite.scale.set(isSel ? 3.8 : 3.2, isSel ? 1.16 : 0.98, 1);
+              treeGroup.add(plaqueSprite);
+            }
+          });
         });
       });
-    });
+    }
+
+    // Compute exact bounding sphere so the tree ALWAYS fits cleanly in the viewport
+    const box = new THREE.Box3().setFromObject(treeGroup);
+    const sphere = new THREE.Sphere();
+    if (!box.isEmpty()) {
+      box.getBoundingSphere(sphere);
+    } else {
+      sphere.center.set(0, 4.5, 0);
+      sphere.radius = 10;
+    }
+    refs.treeBounds = { center: sphere.center.clone(), radius: Math.max(8, sphere.radius) };
+    refs.controls.maxDistance = Math.max(85, refs.treeBounds.radius * 4.5);
+
+    // Snap camera immediately on very first render so the tree appears centered right away
+    if (!refs.hasSnappedInitialCamera) {
+      refs.hasSnappedInitialCamera = true;
+      const fovRad = THREE.MathUtils.degToRad(refs.camera.fov);
+      const fitDist = (refs.treeBounds.radius / Math.sin(fovRad / 2)) * 0.94;
+      refs.camera.position.set(
+        refs.treeBounds.center.x,
+        refs.treeBounds.center.y + fitDist * 0.24,
+        refs.treeBounds.center.z + fitDist * 0.95
+      );
+      refs.controls.target.copy(refs.treeBounds.center);
+      refs.controls.update();
+    }
 
     requestRender();
   }, [model, visibleDomains, visibleMonths, visibleNodes, selectedNodeId, showNodeNotes]);
 
-  // Smooth Camera Preset Choreography
+  // Smooth Camera Preset Choreography anchored to computed bounding sphere
   useEffect(() => {
     const refs = sceneRefs.current;
     if (!refs) return;
 
-    const monthCount = Math.max(1, visibleMonths.length);
-    const domainCount = Math.max(1, visibleDomains.length);
-    const spanFactor = Math.max(18, monthCount * 3.8);
+    const { center, radius } = refs.treeBounds;
+    const fovRad = THREE.MathUtils.degToRad(refs.camera.fov);
+    const fitDist = (radius / Math.sin(fovRad / 2)) * 0.94;
 
     if (cameraPreset === 'timeline') {
-      refs.transitionTarget.camPos.set(0, 6.8, spanFactor * 0.95 + domainCount * 1.4);
-      refs.transitionTarget.lookAt.set(0, 4.2, 0);
+      refs.transitionTarget.camPos.set(
+        center.x,
+        center.y + fitDist * 0.08,
+        center.z + fitDist * 1.02
+      );
+      refs.transitionTarget.lookAt.copy(center);
     } else if (cameraPreset === 'crown') {
-      refs.transitionTarget.camPos.set(0, spanFactor * 1.05, 8);
-      refs.transitionTarget.lookAt.set(0, 3.6, 0);
+      refs.transitionTarget.camPos.set(
+        center.x,
+        center.y + fitDist * 0.95,
+        center.z + fitDist * 0.34
+      );
+      refs.transitionTarget.lookAt.copy(center);
     } else {
       refs.transitionTarget.camPos.set(
-        -spanFactor * 0.28,
-        11.5 + domainCount * 0.9,
-        spanFactor * 0.85 + domainCount * 1.6
+        center.x - fitDist * 0.14,
+        center.y + fitDist * 0.24,
+        center.z + fitDist * 0.94
       );
-      refs.transitionTarget.lookAt.set(0, 4.4, 0);
+      refs.transitionTarget.lookAt.copy(center);
     }
     refs.transitionTarget.active = true;
     refs.requestRender();
-  }, [cameraPreset, cameraPresetNonce, visibleMonths.length, visibleDomains.length]);
+  }, [
+    cameraPreset,
+    cameraPresetNonce,
+    visibleMonths.length,
+    visibleDomains.length,
+    model.hasRealLedgers,
+  ]);
 
   if (contextLost) {
     return (
