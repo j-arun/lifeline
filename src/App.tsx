@@ -110,7 +110,7 @@ export default function App() {
                 ['onboarding', 'Login / Onboard', false],
                 ['atlas', 'Natal Atlas', !activeBundle],
                 ['pipeline', 'Pipeline & Ledgers', !activeBundle],
-                ['tree', 'Event Tree 3D', !activeBundle],
+                ['tree', 'Event Tree', !activeBundle],
                 ['prompts', 'Prompts', !activeBundle],
                 ['qa', 'Q&A Console', !activeBundle],
                 ['settings', 'Settings', false],

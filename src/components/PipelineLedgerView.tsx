@@ -883,7 +883,7 @@ export const PipelineLedgerView: React.FC<PipelineLedgerViewProps> = ({
               className="inline-flex items-center gap-1.5 rounded-md border border-[#D6CEBE] bg-[#FBF9F5] px-3 py-2 text-xs font-medium text-[#1C1917] hover:bg-[#EBE5D8] transition-colors whitespace-nowrap"
             >
               <ListTree className="w-3.5 h-3.5 text-[#9A3412]" />
-              3D Event Tree
+              Event Tree
             </button>
           )}
 
