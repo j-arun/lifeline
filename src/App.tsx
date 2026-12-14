@@ -5,6 +5,7 @@ import {
   type ModelProfileId,
   type ProfileSummary,
 } from './shared/lifeline';
+import { EventTree3DView } from './components/EventTree3DView';
 import { NatalAtlasView, type LoadedProfileBundle } from './components/NatalAtlasView';
 import { OnboardingView } from './components/OnboardingView';
 import { PipelineLedgerView } from './components/PipelineLedgerView';
@@ -13,7 +14,7 @@ import { QaConsoleView } from './components/QaConsoleView';
 import { ReadmeView } from './components/ReadmeView';
 import { SettingsView } from './components/SettingsView';
 
-type AppView = 'onboarding' | 'atlas' | 'pipeline' | 'prompts' | 'qa' | 'settings' | 'readme';
+type AppView = 'onboarding' | 'atlas' | 'pipeline' | 'tree' | 'prompts' | 'qa' | 'settings' | 'readme';
 
 export default function App() {
   const [view, setView] = useState<AppView>('onboarding');
@@ -109,6 +110,7 @@ export default function App() {
                 ['onboarding', 'Login / Onboard', false],
                 ['atlas', 'Natal Atlas', !activeBundle],
                 ['pipeline', 'Pipeline & Ledgers', !activeBundle],
+                ['tree', 'Event Tree 3D', !activeBundle],
                 ['prompts', 'Prompts', !activeBundle],
                 ['qa', 'Q&A Console', !activeBundle],
                 ['settings', 'Settings', false],
@@ -180,7 +182,16 @@ export default function App() {
             bundle={activeBundle}
             activeProfile={activeProfile}
             onOpenQa={handleOpenQa}
+            onOpenTree={() => setView('tree')}
             onRefreshProfiles={refreshInitial}
+          />
+        )}
+
+        {view === 'tree' && activeBundle && (
+          <EventTree3DView
+            bundle={activeBundle}
+            onOpenPipeline={() => setView('pipeline')}
+            onOpenQa={handleOpenQa}
           />
         )}
 
